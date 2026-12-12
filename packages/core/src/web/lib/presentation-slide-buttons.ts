@@ -46,6 +46,9 @@ import {
 } from "./presentation-layouts";
 import {
   normalizeHeaderFooter,
+  resolveHeaderFooterForSlide,
+  slideOwnBandKind,
+  slidesWithOwnBandFooterText,
   type DeckDateField,
   type DeckHeaderFooter,
   type PresentationDateFieldFormat,
@@ -53,12 +56,15 @@ import {
   type SlideHeaderFooterOverride,
 } from "./presentation-header-footer";
 import {
+  resolveSlideMaster,
   slideWithNativeLayoutBackground,
   slideWithNativeLayoutGraphics,
   type SlideMaster,
 } from "./presentation-master";
+import { nativeLayoutStyleUnderTheme } from "./presentation-native-theme-follow";
 import { canRequestNativeSlideCopy } from "./presentation-native-object-copy";
-import { deckSlideSizeFields, slideBounds } from "./presentation-object-buttons";
+import { deckSlideSizeFields, slideBounds, slideWithoutBlocks } from "./presentation-object-buttons";
+import type { DeckTheme } from "./presentation-theme";
 
 /** The fields of a slide these buttons read and write. */
 export interface PresentationButtonSlide {
@@ -706,8 +712,11 @@ export function slideWithLayout<S extends PresentationButtonSlide>(
 export function slideAfterReset<S extends PresentationButtonSlide>(
   liveSlide: S,
   source: LayoutFrameSource = BUILTIN_LAYOUT_FRAMES,
+  /** The deck's theme and masters now: an imported slide's layouts were read under the file's own. */
+  deck: { theme?: DeckTheme; masters?: readonly SlideMaster[] | null } = {},
 ): S {
   const nativeReceipt = presentationSlideNativeLayoutReceipt(liveSlide);
+  const master = resolveSlideMaster(liveSlide, deck.masters);
   return presentationSlideHasNativePptxSource(liveSlide)
     ? nativeReceipt &&
       nativeResetCanApply(
@@ -717,6 +726,7 @@ export function slideAfterReset<S extends PresentationButtonSlide>(
       ? (resetNativeSlideToLayout(
           liveSlide as unknown as Record<string, unknown>,
           nativeReceipt,
+          (style, block) => nativeLayoutStyleUnderTheme(style, block, liveSlide, deck.theme, master),
         ) as unknown as S)
       : liveSlide
     : (resetSlideToLayout(
@@ -815,6 +825,50 @@ export function headerFooterAfterDialog(
     excludeTitleSlide: draft.excludeTitleSlide ? true : undefined,
     slideOverrides,
   });
+}
+
+/**
+ * Header & Footer's Apply to All (`slideIds` null) or Apply on slides that
+ * hold their date, footer or number as objects of their own, `headerFooter`
+ * the deck's setting after it: the footer's new words go into the slide's
+ * footer (`slidesWithOwnBandFooterText`), and a piece that is off -- unticked,
+ * or the title slide left out -- leaves the slide, as PowerPoint takes its
+ * placeholder off ("Apply to All removes the footer from every slide",
+ * Microsoft Support). Of two of one kind the first is the slide's and the
+ * other stays, as the save writes it (PowerPoint 16, hfpp mf_p5_R236_06).
+ * Null when no slide changes.
+ */
+export function slidesWithOwnBandApplied<S extends PresentationButtonSlide>(
+  slides: readonly S[],
+  headerFooter: DeckHeaderFooter | undefined,
+  slideIds: readonly string[] | null,
+  isTitleSlide: (slide: S) => boolean,
+  makeId: () => string,
+): S[] | null {
+  const worded = slidesWithOwnBandFooterText(slides, headerFooter, slideIds, isTitleSlide);
+  const targets = slideIds === null ? null : new Set(slideIds);
+  let changed = worded !== null;
+  const next = (worded ?? slides).map((slide) => {
+    if (targets && !targets.has(slide.id)) return slide;
+    const own = new Map<string, PresentationBlock>();
+    for (const block of slide.blocks) {
+      const kind = slideOwnBandKind(block);
+      if (kind && !own.has(kind)) own.set(kind, block);
+    }
+    if (!own.size) return slide;
+    const shown = resolveHeaderFooterForSlide(headerFooter, slide.id, isTitleSlide(slide));
+    const off = new Set(
+      [...own].flatMap(([kind, block]) => {
+        const on = kind === "ftr" ? shown?.footerText : kind === "dt" ? shown?.dateField : shown?.slideNumber;
+        // One inside a group is no placeholder the file can take off on its own.
+        return on || (block as { groupId?: unknown }).groupId ? [] : [block.id];
+      }),
+    );
+    if (!off.size) return slide;
+    changed = true;
+    return slideWithoutBlocks(slide as S & { animationSequence?: TimelineStep[] }, off, makeId);
+  });
+  return changed ? next : null;
 }
 
 /**

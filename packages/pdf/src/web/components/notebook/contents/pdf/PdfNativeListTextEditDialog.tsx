@@ -191,6 +191,7 @@ import {
   usePdfRibbonFitOfElement,
 } from "./pdfRibbonFit";
 import { toFullWidth, toHalfWidth, transformCase } from "@mrnote/core/web/lib/presentation-text-case.ts";
+import { pdfSymbolDialogLabels } from "./pdfSymbolDialogLabels";
 import type { PdfRibbonTranslator } from "./pdfRibbonTranslator";
 import type {
   PdfNativeTextPropertyDraft,
@@ -213,7 +214,7 @@ import {
 } from "@mrnote/core/web/lib/pdf/text-box-geometry.ts";
 import { resizeTextBoxToFitContent } from "../../../../lib/pdf/text-box-fit-resize";
 import { measureWrappedTextHeightPx } from "../../../../lib/pdf/text-box-content-probe";
-import { boxQuarterTurn, boxRectFromOwnAxes, boxRectInOwnAxes, normalizeBoxAngle, pageSizeInOwnAxes, resizeBoxFromItsStart, rotatePointAround, turnBackPageTransform, type BoxQuarterTurn } from "@mrnote/core/web/lib/pdf/rotated-box.ts";
+import { boxQuarterTurn, boxRectFromOwnAxes, boxRectInOwnAxes, normalizeBoxAngle, pageSizeInOwnAxes, resizeBoxFromItsStart, rotatePointAround, pageMapOfTurnedFrames, scaleBoxAboutItsLowerStart, turnBackPageTransform, type BoxQuarterTurn } from "@mrnote/core/web/lib/pdf/rotated-box.ts";
 import { afterPdfTextInteractionPaint, retirePdfTextEditingChrome, PDF_TEXT_EDIT_PENDING_OUTLINE } from "../../../../lib/pdf/text-edit-interaction";
 import { markPdfTextLatency, startPdfTextLatency } from "../../../../lib/pdf/text-edit-latency";
 import { insertPdfNativeTextTypeAhead, type PdfNativeTextContinuationCapture } from "../../../../lib/pdf/native-text-continuation";
@@ -2993,29 +2994,16 @@ function PdfNativeListTextInlineEditor({
     if (propertyOverride && !samePropertyDraftValues(unweighted(propertyOverride), unweighted(groupBaseline))) {
       return null;
     }
-    const matrix = initialLayout.pdfToCssTransform!;
-    const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2];
-    if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-9) return null;
-    // A corner of a frame (fractions of the page) in the page's user space.
-    const toPage = (x: number, y: number) => {
-      const cssX = x * initialLayout.pageWidthPx - matrix[4];
-      const cssY = y * initialLayout.pageHeightPx - matrix[5];
-      return [(cssX * matrix[3] - cssY * matrix[2]) / determinant, (cssY * matrix[0] - cssX * matrix[1]) / determinant];
-    };
-    const frame = (x: number, y: number, width: number, height: number) => {
-      const [x0, y0] = toPage(x, y);
-      const [x1, y1] = toPage(x + width, y + height);
-      return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
-    };
+    // The frames as the page shows them, turned with the box (a line of a
+    // page turned a quarter): read unturned, a size set on such a line
+    // scaled it about a point far off its own corner, and it landed on
+    
     const box = initialLayout.box;
-    const from = frame(Number(box.x), Number(box.y), Number(box.width), Number(box.height));
-    const to = frame(rect.x, rect.y, rect.width, rect.height);
-    const scaleX = Number(((to[2] - to[0]) / (from[2] - from[0])).toFixed(6));
-    const scaleY = Number(((to[3] - to[1]) / (from[3] - from[1])).toFixed(6));
-    if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
-      scaleX <= 0.05 || scaleY <= 0.05 || scaleX > 20 || scaleY > 20) return null;
-    const moveX = Number((to[0] - scaleX * from[0]).toFixed(4));
-    const moveY = Number((to[1] - scaleY * from[1]).toFixed(4));
+    const map = pageMapOfTurnedFrames({ from: { x: Number(box.x), y: Number(box.y), width: Number(box.width), height: Number(box.height) },
+      to: rect, angle: box.angle, pdfToCss: initialLayout.pdfToCssTransform!,
+      pageWidth: initialLayout.pageWidthPx, pageHeight: initialLayout.pageHeightPx });
+    if (!map) return null;
+    const { scaleX, scaleY, moveX, moveY } = map;
     const base = weight === undefined ? stripPropertyMove(groupBaseline)
       : { ...stripPropertyMove(groupBaseline), syntheticBold: weight };
     if (scaleX === 1 && scaleY === 1) return moveX === 0 && moveY === 0 ? base : { ...base, moveX, moveY };
@@ -5260,6 +5248,8 @@ function PdfNativeListTextInlineEditor({
     setPreviewError,
   ]);
 
+  /** The page the line's editor is drawn on, as it last stood. */
+  const inlinePageHostSeenRef = useRef<HTMLElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
   // (Development timing: the first render of this opening.)
   const firstRenderMarkedRef = useRef(false);
@@ -5822,7 +5812,20 @@ function PdfNativeListTextInlineEditor({
                 ? onApply(replacementText, properties, null, undefined, paragraphFrameRequest)
                 : onApply(replacementText, properties)).catch(() => false);
               markPdfTextLatency("finish.typed-break", { native: native !== false });
-              return native !== false ? native : onApply(movedRowsText ?? replacementText, properties, fittedLayoutDraft);
+              if (native !== false) return native;
+              // The page's own text was asked first, for seconds on a long
+              // line: words typed into this editor meanwhile (and left --
+              // written by the window's finish) are not in the words this
+              // finish holds. Written as a box now, the line was deleted
+              // with them and the box set from the older words (rw0422,
+              
+              // carried finish, gone 6 s later under 已保存). Not this
+              // finish's to write any more.
+              if (draftStateRef.current.replacementText !== replacementText) {
+                markPdfTextLatency("finish.typed-break-superseded");
+                return false;
+              }
+              return onApply(movedRowsText ?? replacementText, properties, fittedLayoutDraft);
             })()
           : fittedLayoutDraft
           ? onApply(movedRowsText ?? replacementText, properties, fittedLayoutDraft)
@@ -6011,6 +6014,40 @@ function PdfNativeListTextInlineEditor({
     setFinishAfterQueuedActions(false);
     event.stopPropagation();
   };
+  /** The keyboard was the line's when the reader last left it alone: the last
+   * thing focused is its input, and nothing has been pressed outside it. */
+  const keyboardIsLinesRef = useRef(false);
+  useEffect(() => {
+    const focused = (event: FocusEvent) => { keyboardIsLinesRef.current = event.target === inputRef.current; };
+    const pressed = (event: PointerEvent) => {
+      const frame = layoutFrameRef.current;
+      if (!(event.target instanceof Node) || (event.target !== inputRef.current && !frame?.contains(event.target))) {
+        keyboardIsLinesRef.current = false;
+      }
+    };
+    document.addEventListener("focusin", focused, true);
+    document.addEventListener("pointerdown", pressed, true);
+    return () => {
+      document.removeEventListener("focusin", focused, true);
+      document.removeEventListener("pointerdown", pressed, true);
+    };
+  }, []);
+  /** The input mounted again (its page drawn anew): the keyboard and the
+   * caret it had go back to it. */
+  const mountedInputRef = useRef<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    const before = mountedInputRef.current;
+    if (document.activeElement === input && input) keyboardIsLinesRef.current = true;
+    if (!input || input === before || !input.isConnected) return;
+    mountedInputRef.current = input;
+    const active = document.activeElement;
+    if (!before || !keyboardIsLinesRef.current || finishRequested !== null || submitting ||
+      (active !== null && active !== document.body)) return;
+    markPdfTextLatency("editor.refocus");
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(before.selectionStart, before.selectionEnd, before.selectionDirection);
+  });
   // A family the PDF holds no face of (All Fonts): the draft names it by an
   // embedded-font key, shown as a font of that family (the planner installs
   // its served substitute when the line is written).
@@ -6637,6 +6674,14 @@ function PdfNativeListTextInlineEditor({
     (!submitting || layoutFallbackActive || layoutAngleChanged || draftMoved || publishedPreviewCanvasRef.current === null) &&
     // (Over the typing cover the page itself is what is under the draft.)
     (!showsSource || typingCoverShown) && !showsCandidate && !moveLiftShown;
+  // An input method's composition is shown in the input itself: its words,
+  // its underline and its caret are the browser's, laid out by the input.
+  // Over a draft that sets the line's glyphs at the page's own advances
+  // (anchored), each run in its own face, they stood apart from the letters
+  // shown -- the caret one letter short of the end of the pinyin, the
+  
+  // put away for as long as the composition lasts and back at its end.
+  const compositionShownInInput = composing && visualDraftVisible && !hoverExactShown;
   // The block's glyph boxes on the page (fractions), from its source
   // geometry: the ink a lift against its background alone may take.
   const sourceGlyphRects = useMemo<readonly BoxRect[] | null>(() => {
@@ -7362,7 +7407,7 @@ function PdfNativeListTextInlineEditor({
       : previewBusy
         ? "validating"
         : "verified";
-    draft.style.visibility = visualDraftVisible && !hoverExactShown ? "visible" : "hidden";
+    draft.style.visibility = visualDraftVisible && !hoverExactShown && !compositionShownInInput ? "visible" : "hidden";
     // Native paragraphs retain their own mixed fonts until a draft changes;
     // after verification the exact PDF candidate owns visible typography.
     if (!submitting) {
@@ -7653,6 +7698,7 @@ function PdfNativeListTextInlineEditor({
     sourceFallbackAdvances,
     sourceFontSizePx,
     visualDraftVisible,
+    compositionShownInInput,
     showsSource,
     showsCandidate,
     inlineEditorHost,
@@ -10381,6 +10427,8 @@ function PdfNativeListTextInlineEditor({
       data-pdf-native-text-format-preview={formatPreviewShown ? "true" : undefined}
       data-pdf-native-text-object-selected={objectSelected ? "true" : undefined}
       data-pdf-native-text-inline-input={ownsInlineHost ? "true" : undefined}
+      // (On the input too: a line drawn without its frame has no frame to say it.)
+      data-pdf-native-text-finishing={ownsInlineHost && (finishRequested !== null || submitting) ? "true" : undefined}
       aria-label={labels.field}
       aria-invalid={displayedError || previewError ? true : undefined}
       aria-describedby={[
@@ -10705,8 +10753,11 @@ function PdfNativeListTextInlineEditor({
               // authenticated source/exact candidate canvases so an approximate
               // CSS font or solid cover can never flash or expose old ink.
               background: "transparent",
-              color: "transparent",
-              WebkitTextFillColor: "transparent",
+              color: compositionShownInInput ? visualDraftColor : "transparent",
+              WebkitTextFillColor: compositionShownInInput ? visualDraftColor : "transparent",
+              ...(compositionShownInInput && visualDraftTextDecoration ? { textDecorationLine: visualDraftTextDecoration } : {}),
+              ...(compositionShownInInput && strokeBold
+                ? { WebkitTextStroke: `${PDF_NATIVE_SYNTHETIC_BOLD_STROKE_EM}em currentColor` } : {}),
               caretColor: finishRequested !== null || submitting || drawsCaret || objectSelected || candidateLayerShown
                 ? "transparent" : "var(--console-accent-strong, #0f766e)",
               ...inlineTypographyStyle,
@@ -11452,12 +11503,10 @@ function PdfNativeListTextInlineEditor({
     if (!layoutRect) return;
     const factor = points / groupPoints;
     if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-6) return;
-    const next = {
-      ...layoutRect,
-      y: layoutRect.y + layoutRect.height * (1 - factor),
-      width: layoutRect.width * factor,
-      height: layoutRect.height * factor,
-    };
+    // About the frame's own lower-left corner, as the page shows it (turned
+    // with the line on a page turned a quarter).
+    const next = { ...layoutRect, ...scaleBoxAboutItsLowerStart(layoutRect, layoutAngle, factor,
+      Number(initialLayout?.pageWidthPx), Number(initialLayout?.pageHeightPx)) };
     const draft = groupDraftWithScale(next);
     if (!draft) return;
     setLayoutRect(next);
@@ -14370,9 +14419,19 @@ function PdfNativeListTextInlineEditor({
         ribbonPortalTarget,
       )
     : null;
-  const inlinePageHost = inlineEditorHost?.closest<HTMLElement>(
+  const inlinePageHostNow = inlineEditorHost?.closest<HTMLElement>(
     ".pdf-viewer__page[data-page-number]",
   );
+  if (inlinePageHostNow) inlinePageHostSeenRef.current = inlinePageHostNow;
+  // The line's box is gone for a moment as the page's text layer is built
+  // again (a revision read in under it): its page still stands, and the
+  // editor stays on it. Drawn then without its frame, the input was mounted
+  // again in the box that had gone and once more on the rebuilt one: the
+  // keyboard went to the page and every key typed after it went nowhere, the
+  
+  const inlinePageHost = inlinePageHostNow ??
+    (inlineEditorHost instanceof HTMLElement && inlinePageHostSeenRef.current?.isConnected
+      ? inlinePageHostSeenRef.current : inlinePageHostNow);
   // Adjacent 44px hit squares overlap on narrow/short text. Bound each target
   // by half the frame extent so a right/corner gesture cannot hit its sibling.
   const resizeTargetWidth = Math.min(24, (effectiveLayoutRect?.width ?? 1) * pageWidthPixels / 2);
@@ -14432,7 +14491,7 @@ function PdfNativeListTextInlineEditor({
         overflow: "visible",
         pointerEvents: "none",
         userSelect: "none",
-        visibility: visualDraftVisible ? "visible" : "hidden",
+        visibility: visualDraftVisible && !compositionShownInInput ? "visible" : "hidden",
         ...inlineTypographyStyle,
         transform: visualDraftSlantTransform(initialLayout ? sourceLineTransform : metrics?.transform),
         transformOrigin: initialLayout
@@ -14974,38 +15033,7 @@ function PdfNativeListTextInlineEditor({
           // A PDF's text names its face per run and writes Unicode: the
           // legacy symbol fonts' private encodings are not offered.
           variant="powerpoint"
-          labels={{
-            title: translate("toolbar.symbolDialogTitle"),
-            close: translate("toolbar.dialogClose"),
-            symbolsTab: translate("toolbar.symbolTabSymbols"),
-            specialCharactersTab: translate("toolbar.symbolTabSpecial"),
-            fontLabel: translate("toolbar.symbolFontLabel"),
-            normalText: translate("toolbar.symbolNormalText"),
-            latinFontsGroup: translate("toolbar.symbolLatinFonts"),
-            cjkFontsGroup: translate("toolbar.symbolCjkFonts"),
-            symbolFontsGroup: translate("toolbar.symbolSymbolFonts"),
-            grid: translate("toolbar.symbolGrid"),
-            recent: translate("toolbar.symbolRecent"),
-            characterColumn: translate("toolbar.symbolCharacterColumn"),
-            shortcutColumn: translate("toolbar.symbolShortcutColumn"),
-            shortcutLabel: translate("toolbar.symbolShortcutLabel"),
-            shortcutNone: translate("toolbar.symbolShortcutNone"),
-            autoCorrect: translate("toolbar.symbolAutoCorrect"),
-            shortcutKey: translate("toolbar.symbolShortcutKey"),
-            cancel: translate("toolbar.dialogClose"),
-            insert: translate("toolbar.symbolInsertAction"),
-            readout: (values) => translate("toolbar.symbolReadout", values),
-            specialCharacterName: (id) =>
-              translate(`toolbar.symbolSpecial_${id}` as "toolbar.symbolSpecial_emDash"),
-            subset: translate("toolbar.symbolSubset"),
-            characterCode: translate("toolbar.symbolCharacterCode"),
-            codeFrom: translate("toolbar.symbolCodeFrom"),
-            codeBaseName: (base) =>
-              translate(`toolbar.symbolCodeBase_${base}` as "toolbar.symbolCodeBase_unicodeHex"),
-            subsetName: (id) =>
-              translate(`toolbar.symbolSubset_${id}` as "toolbar.symbolSubset_basicLatin"),
-            invalidCode: translate("toolbar.characterCodeDoesNotNameCharacter"),
-          }}
+          labels={pdfSymbolDialogLabels(translate)}
           recent={recentSymbols.map((char) => ({ char, font: null }))}
           onInsert={(insertion) => {
             const at = symbolDialog;

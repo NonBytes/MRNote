@@ -5557,7 +5557,8 @@ br[data-docx-break-run-marks] {
   list-style: none !important;
   padding-left: 0 !important;
 }
-.note-editor-content ol[data-docs-list-defined] :is(ol, ul)[data-docs-list-defined] {
+/* A bullet list stating its numbering (reading 572) roots one too. */
+.note-editor-content :is(ol, ul)[data-docs-list-defined] :is(ol, ul)[data-docs-list-defined] {
   margin-top: 0;
   margin-bottom: 0;
 }

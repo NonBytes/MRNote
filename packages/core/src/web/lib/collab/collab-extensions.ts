@@ -34,7 +34,7 @@ import { installPositionalTextWrites, mappingTextRunPlaces, withTextRunPlaces } 
 import * as Y from "yjs";
 import type { CollabSession } from "./collab-provider";
 import { installBranchSafeHistory } from "./branch-safe-undo";
-import { isLocalUsersOtherConnection, sanitizeCollabUser } from "./collab-state";
+import { isLocalUsersOtherConnection, mapAwarenessStates, sanitizeCollabUser, type CollabPresenceEntry } from "./collab-state";
 import { registerDocAwareness } from "./doc-awareness";
 import { cachedSelfCollabIdentity } from "./self-identity";
 import { PagedDocumentBridge, PAGED_CANONICAL_REMOTE_META, type PagedDocumentBridgeIssue } from "./paged-document-bridge";
@@ -254,6 +254,37 @@ export function documentRoomEstablished(editor: Editor): boolean {
     pagedBridge?: PagedDocumentBridge | null;
   }) | undefined)?.pagedBridge;
   return bridge?.isEstablished() ?? false;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export function documentPeersBeforeRoom(editor: Editor): { awareness: Awareness; peers: CollabPresenceEntry[] } | null {
+  if (editor.isDestroyed) return null;
+  const bridge = (editor.storage?.collaboration as (CollaborationStorage & {
+    pagedBridge?: PagedDocumentBridge | null;
+  }) | undefined)?.pagedBridge;
+  if (!bridge || bridge.isEstablished()) return null;
+  const awareness = bridge.options.session.awareness;
+  return { awareness, peers: mapAwarenessStates(awareness.getStates() as Map<number, Record<string, unknown>>, awareness.clientID) };
+}
+
+/** The awareness of a paged document's room (null without one): what tells
+ * {@link documentPeersBeforeRoom}'s readers someone came or went. */
+export function documentRoomAwareness(editor: Editor): Awareness | null {
+  if (editor.isDestroyed) return null;
+  const bridge = (editor.storage?.collaboration as (CollaborationStorage & {
+    pagedBridge?: PagedDocumentBridge | null;
+  }) | undefined)?.pagedBridge;
+  return bridge ? bridge.options.session.awareness : null;
 }
 
 /** Waits up to `timeoutMs` for the page's room to be read into the view

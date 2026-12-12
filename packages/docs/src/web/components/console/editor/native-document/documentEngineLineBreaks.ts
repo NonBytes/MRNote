@@ -74,7 +74,7 @@ import { touchedTextblockRanges } from "@mrnote/core/web/components/console/edit
 import { typingMeasuredAtOnce } from "@mrnote/core/web/components/console/editor/native-document/typingMeasureAtOnce.ts";
 import { carryMovedBlockDecorations, isLedgerMove, movedBlockCarryOn } from "@mrnote/core/web/components/console/editor/native-document/paged/movedBlockDecorations.ts";
 import { isImeCompositionActive, onImeCompositionSettled } from "@mrnote/core/web/components/console/editor/native-document/imeCompositionGuard.ts";
-import { DOCUMENT_ENGINE_FACES_WAITING, DOCUMENT_ENGINE_LINES_PENDING, LAYOUT_METRICS_FLUSH_EVENT, layoutMetricsFlushDeadline, noteLayoutMetricsFlushPartial, writeDocumentLayoutStatus } from "@mrnote/core/web/components/console/editor/native-document/documentLayoutStatus.ts";
+import { DOCUMENT_ENGINE_FACES_WAITING, DOCUMENT_ENGINE_LINES_PENDING, LAYOUT_METRICS_FLUSH_EVENT, LAYOUT_METRICS_WHOLE_EVENT, layoutMetricsFlushDeadline, noteLayoutMetricsFlushPartial, writeDocumentLayoutStatus } from "@mrnote/core/web/components/console/editor/native-document/documentLayoutStatus.ts";
 import { projectionFontReach, sheetRangesOf } from "@mrnote/core/web/components/console/editor/native-document/projectionFontNews.ts";
 import { recordProjectedHorizon, sheetsWithinMeasureHorizon } from "@mrnote/core/web/components/console/editor/native-document/paged/measureHorizon.ts";
 import { createEngineLineCache, familyNews, type EngineLineCache, type EngineLineKey, type FamilyNews } from "./engineLineCache";
@@ -1719,6 +1719,14 @@ export const DocumentEngineLineBreaks = Extension.create({
             schedule();
           };
           view.dom.ownerDocument.fonts?.addEventListener?.("loadingdone", onFonts);
+          // A print that took up a kept layout: every paragraph is read once
+          // (LAYOUT_METRICS_WHOLE_EVENT), its kept lines taken back where a
+          // row seeded them.
+          const onWhole = () => {
+            full = true;
+            schedule();
+          };
+          view.dom.addEventListener(LAYOUT_METRICS_WHOLE_EVENT, onWhole);
           let lastWidth = view.dom.getBoundingClientRect().width;
           const observer = "ResizeObserver" in win
             ? new win.ResizeObserver(() => {
@@ -1766,6 +1774,7 @@ export const DocumentEngineLineBreaks = Extension.create({
               stopImeSettled();
               observer?.disconnect();
               view.dom.removeEventListener(LAYOUT_METRICS_FLUSH_EVENT, onFlush);
+              view.dom.removeEventListener(LAYOUT_METRICS_WHOLE_EVENT, onWhole);
               view.dom.ownerDocument.fonts?.removeEventListener?.("loadingdone", onFonts);
               cancelScheduled();
               if (keyFrameAsked) keyFrameAsked();

@@ -1,5 +1,10 @@
 {
   "code.source_reading_interrupted": "The server ran out of memory or time while reading this file. Nothing is wrong with your file; try the import again.",
+  "code.source_reading_needs_memory": "This file can't be converted right now: converting it needs more memory than the server has free. Try again later, or split it into smaller files.",
+  "code.source_import_interrupted": "The server ran out of memory or time while reading this file. Nothing is wrong with your file; try the import again.",
+  "code.storage_quota_unmetered": "The server couldn't store the file just now. Nothing is wrong with your file; try again in a moment.",
+  "code.document_parts_unread": "The rest of this document could not be read, so it can't be used whole here. The original file is kept unchanged: download it from the notice on the page.",
+  "code.document_import_in_progress": "This document is still being imported. Try again in a moment.",
   "code.import_too_large_for_page": "This file is too large to open here. Open it in its desktop app instead.",
   "notFound.brand": "MR Note",
   "notFound.kicker": "404",

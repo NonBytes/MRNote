@@ -3,32 +3,6 @@
  * Copyright (C) 2026 MRNote. SPDX-License-Identifier: AGPL-3.0-only
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
-/**
- * The file's own last value of a formula MRAI cannot evaluate: one that reads
- * external data -- an OLAP cube (CUBEMEMBER, CUBEVALUE, ...), a real-time data
- * server (RTD) or another workbook (`[1]Sheet1!A1`, `'[Book.xlsx]Sheet'!A1`).
- *
- * Excel keeps showing the value it last retrieved for such a formula until the
- * data is refreshed: it does not recalculate cube functions or external links
- * on open, and a workbook opened without its connection shows the cached
- * results (O19_Pivot3, K08_CubeFromRange-Input; X-079). The importer stamps
- * that value on the cell (`keptResult`, with the formula it belongs to), and
- * the formula engine answers it for the cell while the cell still holds that
- * formula -- the grid, every formula reading the cell, a save's stamps and an
- * export all see it. Typing another formula retires it.
- *
- * A formula calling a function this engine does not have -- a VBA user
- * defined function, an add-in's -- is held the same way, with what it read
- * (`inputs`: each area its references name and the values the file stores in
- * it). Excel opens such a workbook showing the cached results, and with its
- * macros off (VBA never runs here) a cell it recalculates is #NAME?; it
- * recalculates a cell when a cell it reads changes. The engine answers the
- * held value while every input still holds the file's value, and calculates
- * the cell (#NAME?) once one does not (`keptInputsHold`).
- *
- * The API importer keeps the same recogniser
- * (`app/services/file_adapters/xlsx/kept_formula_results.py`).
- */
 import { matchingChartValueCache } from "./chart-value-cache";
 import { coerceLiteral, ERRORS, isArrayValue, isFormulaError, isKnownFunction, type CellValue, type EngineValue } from "./formula-engine";
 
@@ -51,6 +25,40 @@ export type KeptFormulaResult = Readonly<{
   /** A held result's inputs (kept_formula_results.py `held_result`). */
   inputs?: readonly KeptFormulaInput[];
 }>;
+
+/** One area a held array formula reads, zero-based [top, left, bottom, right]
+ *  on `sheet` (whole rows and columns too), with the digest of the values the
+ *  file stores in it (`keptAreaDigest`) and how many cells hold one. */
+export type KeptArrayInput = Readonly<{
+  sheet: string;
+  area: readonly [number, number, number, number];
+  crc: number;
+  count: number;
+}>;
+
+/** An array anchor's `keptArray`: the file's values over the range of the
+ *  legacy array formula it names ("row:col" from the anchor; a cell the file
+ *  stores nothing for left out). */
+export type KeptArrayResult = Readonly<{
+  /** The anchor's formula ("=..."), exactly as its `value` holds it. */
+  formula: string;
+  /** The anchor's `arrayRef`, as the cell holds it. */
+  ref: string;
+  height: number;
+  width: number;
+  cells: Readonly<Record<string, readonly [KeptFormulaResultKind, number | string | boolean]>>;
+  inputs: readonly KeptArrayInput[];
+}>;
+
+/** The most cells a held array's range spans (the importer's MAX_ARRAY_CELLS).
+ *  A range past it is held too when the file's own values of it, from the
+ *  anchor to the last row and column holding one, span no more: only those
+ *  are laid (`keptArrayResultValue`). A Google Sheets export's
+ *  {=SORT('Pivot'!1:1999,2,FALSE)} over A1:DK1999, 229,885 cells, stores
+ *  values in A1:B1999 (xlsx-rounds R591-X03). */
+export const MAX_KEPT_ARRAY_CELLS = 200_000;
+const MAX_KEPT_ARRAY_ROWS = 1_048_576;
+const MAX_KEPT_ARRAY_COLUMNS = 16_384;
 
 /** The most cells a held result's inputs span (the importer's MAX_INPUT_CELLS). */
 export const MAX_KEPT_INPUT_CELLS = 4096;
@@ -183,13 +191,135 @@ export function keptFormulaResultValue(kept: KeptFormulaResult): CellValue {
   return kept.value;
 }
 
+/** An anchor's stored `keptArray`, or null when it states none (or a malformed one). */
+export function readKeptArrayResult(raw: unknown): KeptArrayResult | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { formula, ref, height, width, cells, inputs } = raw as Record<string, unknown>;
+  if (typeof formula !== "string" || !formula.startsWith("=") || typeof ref !== "string" || !ref) return null;
+  if (!Number.isSafeInteger(height) || !Number.isSafeInteger(width)) return null;
+  const rows = height as number;
+  const cols = width as number;
+  if (rows < 1 || cols < 1 || rows > MAX_KEPT_ARRAY_ROWS || cols > MAX_KEPT_ARRAY_COLUMNS) return null;
+  if (typeof cells !== "object" || cells === null || Array.isArray(cells)) return null;
+  let storedRows = 1;
+  let storedCols = 1;
+  for (const [key, value] of Object.entries(cells as Record<string, unknown>)) {
+    const match = /^(\d+):(\d+)$/.exec(key);
+    if (!match || Number(match[1]) >= rows || Number(match[2]) >= cols) return null;
+    if (!Array.isArray(value) || value.length !== 2 || !validKeptValue(value[0], value[1])) return null;
+    storedRows = Math.max(storedRows, Number(match[1]) + 1);
+    storedCols = Math.max(storedCols, Number(match[2]) + 1);
+  }
+  if (rows * cols > MAX_KEPT_ARRAY_CELLS && storedRows * storedCols > MAX_KEPT_ARRAY_CELLS) return null;
+  if (!Array.isArray(inputs) || inputs.length > MAX_KEPT_INPUT_AREAS) return null;
+  for (const entry of inputs) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { sheet, area, crc, count } = entry as Record<string, unknown>;
+    if (typeof sheet !== "string" || !sheet || !Array.isArray(area) || area.length !== 4) return null;
+    if (!area.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) return null;
+    if ((area[0] as number) > (area[2] as number) || (area[1] as number) > (area[3] as number)) return null;
+    if (!Number.isSafeInteger(crc) || (crc as number) < 0 || !Number.isSafeInteger(count) || (count as number) < 0) return null;
+  }
+  return raw as KeptArrayResult;
+}
+
+/** The array a held array formula answers: the file's values from its anchor
+ *  to the last row and column the file stores one in, a cell it stores
+ *  nothing for blank. The rest of the range is blank too and is not laid: a
+ *  Google Sheets export's array over A1:Z1946 holds values in A1:B836, and
+ *  its whole range is past what one array may lay on the grid (50,000 cells),
+ *  which read #SPILL! at the anchor (xlsx-rounds R588-X04). */
+export function keptArrayResultValue(kept: KeptArrayResult): { __array: true; grid: CellValue[][] } {
+  const places: Array<readonly [number, number, CellValue]> = [];
+  let rows = 1;
+  let cols = 1;
+  for (const key of Object.keys(kept.cells)) {
+    const [kind, value] = kept.cells[key]!;
+    const colon = key.indexOf(":");
+    const row = Number(key.slice(0, colon));
+    const col = Number(key.slice(colon + 1));
+    rows = Math.max(rows, row + 1);
+    cols = Math.max(cols, col + 1);
+    places.push([row, col, keptFormulaResultValue({ formula: kept.formula, kind, value })]);
+  }
+  const grid: CellValue[][] = Array.from({ length: rows }, () => Array<CellValue>(cols).fill(null));
+  for (const [row, col, value] of places) grid[row]![col] = value;
+  return { __array: true, grid };
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+/**
+ * The digest of an area's values, the same on both sides (the importer's
+ * `area_digest`): CRC-32 (zlib's) of the UTF-8 text of one line per cell
+ * holding a value, in row order -- "row:col", a tab, the value, a newline. A
+ * number is "n" and its twelve significant digits ("0" for zero, else
+ * mantissa "e" exponent: 1.25 is n1.25000000000e0), a text "t" and itself
+ * (the empty text is a blank), a logical "b1"/"b0", an error "e" and its
+ * code. `add` answers false for a value that has no line (the area then
+ * holds something the file could not have stored).
+ */
+export function keptAreaDigest(): {
+  add(row: number, col: number, value: EngineValue): boolean;
+  done(): { crc: number; count: number };
+} {
+  let crc = 0xffffffff;
+  let count = 0;
+  const byte = (b: number) => { crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8); };
+  const text = (line: string) => {
+    for (let i = 0; i < line.length; i += 1) {
+      let code = line.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < line.length) {
+        const low = line.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00); i += 1; }
+      }
+      if (code < 0x80) byte(code);
+      else if (code < 0x800) { byte(0xc0 | (code >> 6)); byte(0x80 | (code & 0x3f)); }
+      else if (code < 0x10000) { byte(0xe0 | (code >> 12)); byte(0x80 | ((code >> 6) & 0x3f)); byte(0x80 | (code & 0x3f)); }
+      else { byte(0xf0 | (code >> 18)); byte(0x80 | ((code >> 12) & 0x3f)); byte(0x80 | ((code >> 6) & 0x3f)); byte(0x80 | (code & 0x3f)); }
+    }
+  };
+  return {
+    add(row, col, value) {
+      const scalar = isArrayValue(value) ? (value.grid[0]?.[0] ?? null) : value;
+      if (scalar === null || scalar === "") return true;
+      let token: string;
+      if (typeof scalar === "number") {
+        if (!Number.isFinite(scalar)) return false;
+        if (scalar === 0) token = "n0";
+        else {
+          const [mantissa, exponent] = scalar.toExponential(11).split("e");
+          token = `n${mantissa}e${Number(exponent)}`;
+        }
+      } else if (typeof scalar === "string") token = `t${scalar}`;
+      else if (typeof scalar === "boolean") token = scalar ? "b1" : "b0";
+      else if (isFormulaError(scalar)) token = `e${scalar.code}`;
+      else return false;
+      text(`${row}:${col}\t${token}\n`);
+      count += 1;
+      return true;
+    },
+    done: () => ({ crc: (crc ^ 0xffffffff) >>> 0, count }),
+  };
+}
+
 /** One serialisable entry: "row:col", formula, kind, value as text; "pending"
  *  marks the file's last value of a formula that reads a sheet not filled in
  *  yet; a held result carries its inputs after a null marker. */
 export type KeptFormulaResultEntry =
   | readonly [string, string, KeptFormulaResultKind, string]
   | readonly [string, string, KeptFormulaResultKind, string, "pending"]
-  | readonly [string, string, KeptFormulaResultKind, string, null, readonly KeptFormulaInput[]];
+  | readonly [string, string, KeptFormulaResultKind, string, null, readonly KeptFormulaInput[]]
+  // A held array (`keptArray`): its anchor, formula and the stored record.
+  | readonly [string, string, "array", KeptArrayResult];
 
 // A sheet qualifier: 'Quoted name'! or a bare name (or First:Last) before "!".
 const SHEET_QUALIFIER = /'((?:[^']|'')+)'!|([^\s'!"(),=+\-*/^&<>:;{}[\]]+(?::[^\s'!"(),=+\-*/^&<>:;{}[\]]+)?)!/g;
@@ -245,7 +375,7 @@ function stampedFormulaResult(
  * in. Then `pending` is empty and the formula is calculated.
  */
 export function keptFormulaResultEntries(
-  cells: Readonly<Record<string, { value?: unknown; keptResult?: unknown } | undefined>>,
+  cells: Readonly<Record<string, { value?: unknown; keptResult?: unknown; keptArray?: unknown; arrayRef?: unknown } | undefined>>,
   covered: ReadonlySet<string>,
   pending?: {
     readonly sheets: ReadonlySet<string>;
@@ -266,6 +396,11 @@ export function keptFormulaResultEntries(
   const held = entries.length ? new Set(entries.map((entry) => entry[0])) : null;
   for (const key of Object.keys(cells)) {
     const cell = cells[key];
+    if (cell?.keptArray && !covered.has(key) && !held?.has(key)) {
+      // The array still as the file has it: the same formula over the same range.
+      const array = readKeptArrayResult(cell.keptArray);
+      if (array && cell.value === array.formula && cell.arrayRef === array.ref) entries.push([key, array.formula, "array", array]);
+    }
     if (!cell?.keptResult || covered.has(key)) continue;
     const kept = readKeptFormulaResult(cell.keptResult);
     if (!kept || cell.value !== kept.formula || !keptFormulaApplies(kept.formula) || held?.has(key)) continue;
@@ -275,6 +410,15 @@ export function keptFormulaResultEntries(
   }
   return entries;
 }
+
+/** What the engine holds for a kept array: the file's values laid over the
+ *  range (`height` x `width`) and the areas whose digests must still hold. */
+export type KeptArrayAnswer = Readonly<{
+  height: number;
+  width: number;
+  value: { __array: true; grid: CellValue[][] };
+  inputs: readonly KeptArrayInput[];
+}>;
 
 /**
  * The engine's `keptFormulaResult` option over `entries`: the kept value of
@@ -286,12 +430,23 @@ export function keptFormulaResultOption(
 ): {
   keptFormulaResult?: (row: number, col: number) => CellValue | undefined;
   keptFormulaInputs?: (row: number, col: number) => readonly KeptFormulaInput[] | undefined;
+  keptArrayResult?: (row: number, col: number) => KeptArrayAnswer | undefined;
 } {
   if (!entries?.length) return {};
+  const arrays = new Map<string, KeptArrayAnswer>();
   const byKey = new Map<string, CellValue>();
   const formulas = new Map<string, string>();
   const inputsByKey = new Map<string, readonly KeptFormulaInput[]>();
-  for (const [key, formula, kind, text, pending, inputs] of entries) {
+  for (const entry of entries) {
+    if (entry[2] === "array") {
+      const array = readKeptArrayResult(entry[3]);
+      if (array && array.formula === entry[1]) {
+        arrays.set(entry[0], { height: array.height, width: array.width, value: keptArrayResultValue(array), inputs: array.inputs });
+        formulas.set(entry[0], entry[1]);
+      }
+      continue;
+    }
+    const [key, formula, kind, text, pending, inputs] = entry;
     const kept = readKeptFormulaResult({
       formula,
       kind,
@@ -303,7 +458,7 @@ export function keptFormulaResultOption(
     formulas.set(key, formula);
     if (kept.inputs) inputsByKey.set(key, kept.inputs);
   }
-  if (!byKey.size) return {};
+  if (!byKey.size && !arrays.size) return {};
   const holds = (row: number, col: number) => {
     const key = `${row}:${col}`;
     const formula = formulas.get(key);
@@ -314,6 +469,14 @@ export function keptFormulaResultOption(
       const key = holds(row, col);
       return key === null ? undefined : byKey.get(key);
     },
+    ...(arrays.size
+      ? {
+          keptArrayResult: (row: number, col: number) => {
+            const key = holds(row, col);
+            return key === null ? undefined : arrays.get(key);
+          },
+        }
+      : {}),
     ...(inputsByKey.size
       ? {
           keptFormulaInputs: (row: number, col: number) => {

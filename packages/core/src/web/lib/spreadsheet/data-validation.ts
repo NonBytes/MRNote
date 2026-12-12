@@ -188,10 +188,23 @@ export function listSourceFormula(rule: { sourceRange?: string }): string | null
   return plausibleListSourceFormula(text) ? text : null;
 }
 
+// String literals joined with "&" ("a,b"&"c,d"): a formula whose answer is one
+// text. Excel takes a list's formula Source for the reference it yields, and
+// a text is none: the rule lists nothing and accepts no value -- not the
+// items, not the joined text (truth n256/bl075; xlsx-rounds BL-075).
+const JOINED_LITERALS_SOURCE = /^"(?:[^"]|"")*"(?:\s*&\s*"(?:[^"]|"")*")+$/;
+
+/** Whether a list's Source is a formula of string literals only, joined with
+ * "&": a list of no items (Excel accepts no value under it). */
+export function listSourceIsJoinedLiterals(rule: { sourceRange?: string }): boolean {
+  return JOINED_LITERALS_SOURCE.test((rule.sourceRange ?? "").trim().replace(/^=/, "").trim());
+}
+
 /** A Source text the formula engine may evaluate: bounded, one line, not an
  * inline list ("a,b"), parentheses and quotes balanced. */
 function plausibleListSourceFormula(text: string): boolean {
-  if (text.length > MAX_FORMULA_LENGTH || /[\r\n\u0000]/.test(text) || text.startsWith('"')) return false;
+  if (text.length > MAX_FORMULA_LENGTH || /[\r\n\u0000]/.test(text)) return false;
+  if (text.startsWith('"') && !JOINED_LITERALS_SOURCE.test(text)) return false;
   let depth = 0;
   let quoted = false;
   for (const ch of text) {
@@ -207,9 +220,23 @@ function plausibleListSourceFormula(text: string): boolean {
 
 /** What the calculation answers for a formula Source, per cell: the cells of
  * the reference it yields, non-blank, joined by U+001F (answered with the
- * sheet's other rule formulas, keyed by this text and the rule's anchor). */
+ * sheet's other rule formulas, keyed by this text and the rule's anchor).
+ *
+ * A Source whose answer is one value and no reference (=$G$1&$G$2, a text)
+ * lists nothing: Excel takes a list's formula Source for the reference it
+ * yields and accepts no value under one that yields a text -- not the text,
+ * not its comma-separated parts (truth n256/bl075, the =$G$1&$G$2 row;
+ * xlsx-rounds BL-092). Its answer is the empty text, which is an answer (the
+ * rule rejects by its own error style), not a pending one. An answer of
+ * several values that is no reference is listed as before (not measured).
+ * globalThis.__sheetListScalarSourceListedOff = true: the one text is the one
+ * item, as before. */
 export function listSourceOptionsFormula(source: string): string {
-  return `=TEXTJOIN(CHAR(31),TRUE,${source})`;
+  const listed = `TEXTJOIN(CHAR(31),TRUE,${source})`;
+  if ((globalThis as { __sheetListScalarSourceListedOff?: boolean }).__sheetListScalarSourceListedOff === true) {
+    return `=${listed}`;
+  }
+  return `=IF(ISREF(${source}),${listed},IF(ROWS(${source})*COLUMNS(${source})>1,${listed},""))`;
 }
 
 /** The options a formula Source's answer lists: trimmed, de-duplicated, in
@@ -262,7 +289,7 @@ export function listRuleOptions(
   if (formula) {
     // Read for the cell (=INDIRECT(A2) on B2:B9 reads A5 for B5).
     const cell = at ?? { row: rule.range.r1, col: rule.range.c1 };
-    if (!evalFormula) return [];
+    if (!evalFormula || listSourceIsJoinedLiterals(rule)) return [];
     return listFormulaAnswerOptions(
       evalFormula(listSourceOptionsFormula(formula), cell.row, cell.col, rule.range.r1, rule.range.c1),
       limit,
@@ -1444,9 +1471,33 @@ export function withUntouchedRulesAsStored(stored: unknown, next: readonly Valid
     if (list) list.push(raw);
     else byTidied.set(key, [raw]);
   }
+  // A piece of a stored rule (a clear or an apply over part of it leaves the
+  // rest of its cells under it, Excel's Data Validation): the stored rule's own
+  // spelling at the piece's range, as the file still holds that rule. Tidied,
+  // a list's values lose their spaces (" justice"), and the save no longer
+  // knew the pieces for the file's rule: xlsx-rounds R571-X98 WALK1, Clear All
+  // on F759:H759 left H759 under H2:H1618 in the file, the 296-character list
+  // kept as the file spells it. Only a rule over one range whose settings are
+  // the stored one's in full (a relative formula moved to another corner is
+  // not): its own fields, never another rule's.
+  // globalThis.__sheetValidationPieceAsStoredOff: the tidied piece, as before.
+  const piecesOff = (globalThis as { __sheetValidationPieceAsStoredOff?: boolean }).__sheetValidationPieceAsStoredOff === true;
+  const bySettings = new Map<string, Record<string, unknown>>();
+  if (!piecesOff) {
+    for (const raw of stored) {
+      if (!raw || typeof raw !== "object" || Array.isArray((raw as Record<string, unknown>).areas)) continue;
+      const rule = normalizeRule(raw);
+      if (!rule || rule.areas) continue;
+      const key = JSON.stringify({ ...rule, range: null });
+      if (!bySettings.has(key)) bySettings.set(key, raw as Record<string, unknown>);
+    }
+  }
   return next.map((rule) => {
     const list = byTidied.get(JSON.stringify(rule));
-    return list && list.length > 0 ? list.shift() : rule;
+    if (list && list.length > 0) return list.shift();
+    if (rule.areas) return rule;
+    const piece = bySettings.get(JSON.stringify({ ...rule, range: null }));
+    return piece ? { ...piece, range: { ...rule.range } } : rule;
   });
 }
 
@@ -1583,6 +1634,10 @@ export function validateValue(
         ? { row: ctx.row, col: ctx.col }
         : undefined;
     const formulaSource = listSourceFormula(rule);
+    if (formulaSource && listSourceIsJoinedLiterals(rule)) {
+      // One text, no reference: nothing is listed, nothing is accepted.
+      return { ok: false, message: "spreadsheet.validationListRejected" };
+    }
     if (formulaSource) {
       // Its list is what the calculation answered for this cell; none yet (or
       // no evaluator) is no authority to accept, as an unreadable range.

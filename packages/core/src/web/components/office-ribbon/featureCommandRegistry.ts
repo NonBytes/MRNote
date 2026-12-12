@@ -209,12 +209,82 @@ interface CatalogSnapshotBudget {
   remainingNodes: number;
 }
 
+
+
+
+
+
+
+
+
+
+
+const frozenCatalogSnapshots = new WeakMap<object, { readonly snapshot: unknown; readonly nodes: number }>();
+let frozenCatalogSnapshotHits = 0;
+
+function catalogSnapshotMemoOff(): boolean {
+  return typeof window !== "undefined" &&
+    (window as { __featureCatalogSnapshotMemoOff?: unknown }).__featureCatalogSnapshotMemoOff === true;
+}
+
+/** `snapshotCatalogValue` of a catalog entry, from the copy kept for it when it is wholly frozen. */
+function snapshotCatalogEntry(
+  item: object,
+  label: string,
+  budget: CatalogSnapshotBudget,
+): unknown {
+  if (catalogSnapshotMemoOff()) {
+    return snapshotCatalogValue(item, label, budget, new WeakSet<object>());
+  }
+  const kept = frozenCatalogSnapshots.get(item);
+  if (kept && budget.remainingNodes - kept.nodes >= 0) {
+    budget.remainingNodes -= kept.nodes;
+    frozenCatalogSnapshotHits += 1;
+    return kept.snapshot;
+  }
+  // Too big for what is left: the walk throws where it always did.
+  const before = budget.remainingNodes;
+  const frozen = { all: true };
+  const snapshot = snapshotCatalogValue(item, label, budget, new WeakSet<object>(), 0, frozen);
+  if (frozen.all) frozenCatalogSnapshots.set(item, { snapshot, nodes: before - budget.remainingNodes });
+  return snapshot;
+}
+
+/**
+ * The copies of a catalog's frozen entries made ahead, so the first registry
+ * built from it finds them: an editor warms its own module catalog while the
+ * page is idle (a picked file uploading), not in the frame that mounts it.
+ * Nothing is kept for an entry the registry would refuse or copy each time.
+ */
+export function prewarmFeatureCommandCatalogSnapshots(editor: string, catalog: readonly unknown[]): void {
+  if (catalogSnapshotMemoOff()) return;
+  const budget: CatalogSnapshotBudget = { remainingNodes: MAX_CATALOG_SNAPSHOT_NODES };
+  try {
+    catalog.forEach((item, index) => {
+      if (item !== null && typeof item === "object") {
+        snapshotCatalogEntry(item, `${editor} feature command catalog[${index}]`, budget);
+      }
+    });
+  } catch {
+    // The registry reports it when it is built.
+  }
+}
+
+/** Whether a copy is kept for `item`, and how many entries found theirs, for tests. */
+export function frozenCatalogSnapshotKeptForTests(item: object): boolean {
+  return frozenCatalogSnapshots.has(item);
+}
+export function frozenCatalogSnapshotHitsForTests(): number {
+  return frozenCatalogSnapshotHits;
+}
+
 function snapshotCatalogValue(
   value: unknown,
   label: string,
   budget: CatalogSnapshotBudget,
   ancestors: WeakSet<object>,
   depth = 0,
+  frozen?: { all: boolean },
 ): unknown {
   budget.remainingNodes -= 1;
   if (budget.remainingNodes < 0 || depth > MAX_CATALOG_SNAPSHOT_DEPTH) {
@@ -236,6 +306,7 @@ function snapshotCatalogValue(
     throw new Error(`Cyclic ${label}`);
   }
   ancestors.add(value);
+  if (frozen && !Object.isFrozen(value)) frozen.all = false;
   try {
     if (Array.isArray(value)) {
       const values = snapshotDenseArray(value, label);
@@ -248,6 +319,7 @@ function snapshotCatalogValue(
             budget,
             ancestors,
             depth + 1,
+            frozen,
           ),
         );
       }
@@ -277,6 +349,7 @@ function snapshotCatalogValue(
           budget,
           ancestors,
           depth + 1,
+          frozen,
         ),
       });
     }
@@ -1198,11 +1271,10 @@ export function createFeatureCommandRegistry<
       if (item === null || typeof item !== "object") {
         throw new Error(`Invalid ${editor} feature command catalog[${index}]`);
       }
-      const snapshot = snapshotCatalogValue(
+      const snapshot = snapshotCatalogEntry(
         item,
         `${editor} feature command catalog[${index}]`,
         snapshotBudget,
-        new WeakSet<object>(),
       ) as C;
       const featureId = requireExactRegistryId(
         snapshot.id,

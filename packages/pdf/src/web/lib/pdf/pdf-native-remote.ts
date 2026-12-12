@@ -4,6 +4,7 @@
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
 import { callEngine, EngineRefusedError, EngineUnavailableError, engineErrorMessageKey, type EngineUnavailableReason } from "@mrnote/core/web/lib/engine-host/client.ts";
+import { browserOfflineForApi } from "@mrnote/core/web/lib/api-reachability.ts";
 import { notePdfNativeHeadHeld, pdfNativeHeadBase, pdfNativeHeadUnheld } from "./remote/pdf-native-sources";
 import type { PdfNativeEngineMethods, PdfNativeEngineSource } from "@/lib/engine-host/pdf-native-types";
 import {
@@ -173,7 +174,7 @@ export async function callPdfNativeEngine<M extends PdfNativeSourceMethod>(
       
       const transient = error instanceof EngineUnavailableError &&
         (error.reason === "busy" ||
-          (error.reason === "offline" && (typeof navigator === "undefined" || navigator.onLine !== false)) ||
+          (error.reason === "offline" && !browserOfflineForApi()) ||
           reloadTransient(error, Date.now() - started));
       if (!transient) throw error;
       const delay = error.reason === "busy" ? Math.min(2_000, Math.max(250, error.retryAfterMs ?? 1_000))

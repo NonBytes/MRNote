@@ -125,6 +125,7 @@ import {
   type TimelineAnimation,
   type TimelineStep,
   timelineTextParagraphIndexes,
+  withPresentationMainSequenceStep,
   type TimelineChartSequence,
   type TimelineChartShape,
   type TimelineTextSequence,
@@ -1327,16 +1328,19 @@ export interface PresentationAnimationEffectCommandAdapter {
   ) => boolean;
 }
 
-/**
- * The whole group an animation from the gallery goes on, by its first member
- * on the slide, or null (GAP F4). PowerPoint animates a group as one object:
- * the first click selects the group, the next one an object in it, and the
- * gallery's effect goes on the group either way (the local corpus: of its
- * 9,281 effects on a group's objects, none names a member). So a selection
- * that lies in one group -- the whole group, or an object selected in it --
- * names the outermost group. A SmartArt's shapes are not such a group: they
- * keep their own animation (rows 1075 / 1079).
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
 export function presentationAnimationGroupTarget(
   blocks: readonly PresentationAnimationEffectBlock[],
   selectedIds: ReadonlySet<string> | readonly string[],
@@ -1359,7 +1363,10 @@ export function presentationAnimationGroupTarget(
       );
     })
   ) {
-    return null;
+    const carrier = members.find((block) =>
+      /^shp[1-9]\d*$/.test(String((block as { source?: { groupShapeId?: unknown } | null }).source?.groupShapeId ?? "")),
+    );
+    return groupId.startsWith("native-smartart-") ? (carrier?.id ?? null) : null;
   }
   return members[0]?.id ?? null;
 }
@@ -1431,7 +1438,7 @@ export function createPresentationAnimationEffectCommandAdapter<
     }
     const resolved = { blockModelId: block.id, sequence, slide, slideIndex, slides };
     const step = drawnMotionPathStep(resolved.blockModelId, payload.drawn, payload.slideWidthEmu, payload.slideHeightEmu);
-    return step ? { resolved, sequence: [...resolved.sequence, step] } : null;
+    return step ? { resolved, sequence: withPresentationMainSequenceStep(resolved.sequence, step) } : null;
   };
 
   const objectTriggerEligible = (
@@ -1546,7 +1553,7 @@ export function createPresentationAnimationEffectCommandAdapter<
     }
     const nextSlide = {
       ...resolved.slide,
-      animationSequence: [...resolved.sequence, created],
+      animationSequence: withPresentationMainSequenceStep(resolved.sequence, created),
     } as T;
     accessors.commitSlides(
       resolved.slides.map((slide, index) =>
@@ -3045,7 +3052,7 @@ function withoutPictureCropFrameBaseline(
   return next;
 }
 
-function presentationPictureSizeReceipt(
+export function presentationPictureSizeReceipt(
   block: SizedPresentationPictureBlock,
 ): PresentationPictureSizeReceipt | null {
   if (
@@ -4727,8 +4734,12 @@ export function createPresentationPictureCropCommandAdapter<
     commitFreeCrop: (blockId: string, crop: CropRect | null) => {
       // A free crop cuts the frame down to what is kept, where it was: the
       // kept part used to be stretched back over the old frame (PPT-B210).
+      // Taking the crop off gives the cut parts back the same way, at the
+      // scale the picture is drawn: the whole picture was squeezed into the
+      
+      
       const resolved = target();
-      const next = crop === null ? null : normalizeSignedCropRect(crop);
+      const next = crop === null ? IDENTITY_CROP : normalizeSignedCropRect(crop);
       if (!resolved || resolved.block.id !== blockId || !next) {
         return commitCrop(blockId, crop, false);
       }

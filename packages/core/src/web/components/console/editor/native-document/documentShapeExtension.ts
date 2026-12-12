@@ -6,6 +6,7 @@
 import { readSmartArtGraphicEffect, smartArtGraphicFormatStyle } from "../../../../lib/spreadsheet/smartart-background";
 import { EMU_PER_PT, EMU_PER_PX, ptToPx } from "../../../../lib/office-units";
 import { textHasEastAsian } from "./noteTextStyle";
+import { listItemInlineShapesAccepted } from "./documentShapeInsertion";
 import { drawDocumentPicture } from "../../../../lib/document-picture-references";
 import { wordGridFontLineMetrics } from "./wordFontMetrics";
 import { inkLightStandIn, inkStrokeRestsInLayer, LightInkView, placeWokenInkStage, restInkStrokeSoon } from "./paged/inkLightLayer";
@@ -9595,13 +9596,16 @@ const DOCUMENT_SHAPE_LIST_ANCESTORS = new Set([
 ]);
 
 /**
- * Whether `tr` leaves an in-line shape beneath a list. A shape cannot be
- * saved there (the same rule the insertion and the page contract keep for the
- * block shape), so an edit that would put one there — a list toggled on its
- * paragraph, a paste into a list item — is refused instead of producing a
- * page the save would reject. Only the span the transaction touched is read.
+ * Whether `tr` leaves an in-line shape beneath a list. Before web protocol 5
+ * a shape could not be saved there (the same rule the insertion and the page
+ * contract keep for the block shape), so an edit that would put one there —
+ * a list toggled on its paragraph, a paste into a list item, a range formatted
+ * over one an item holds — was refused instead of producing a page the save
+ * would reject. With `listItemInlineShapesAccepted` nothing is refused here.
+ * Only the span the transaction touched is read.
  */
 function transactionPutsInlineShapeInList(tr: Transaction): boolean {
+  if (listItemInlineShapesAccepted()) return false;
   if (!tr.docChanged) return false;
   let from = Number.POSITIVE_INFINITY;
   let to = Number.NEGATIVE_INFINITY;

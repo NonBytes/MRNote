@@ -32,7 +32,7 @@ export const OFFICE_WEB_SHAPE_ACCENTS = /* own data: OFFICE_WEB_SHAPE_ACCENTS */
 
 
 
-const COLORED_FILL_LINE: readonly OfficeColorTransformEntry[] = /* own data: COLORED_FILL_LINE */ [["lumMod",70000]];
+export const COLORED_FILL_LINE: readonly OfficeColorTransformEntry[] = /* own data: COLORED_FILL_LINE */ [["lumMod",70000]];
 const SUBTLE_STOPS: readonly (readonly OfficeColorTransformEntry[])[] = /* own data: SUBTLE_STOPS */ [[["lumMod",25000],["lumOff",75000]],[["lumMod",40000],["lumOff",60000]],[["lumMod",55000],["lumOff",45000]]];
 const MODERATE_STOPS: readonly (readonly OfficeColorTransformEntry[])[] = /* own data: MODERATE_STOPS */ [[["lumMod",80000],["lumOff",20000]],[["lumMod",100000]],[["lumMod",80000]]];
 /** `a:effectStyleLst`'s third: blur 57150, distance 19050 EMU, straight down,

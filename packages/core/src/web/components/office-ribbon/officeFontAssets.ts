@@ -7,6 +7,7 @@
  */
 import { apiFetchRaw } from "../../lib/api";
 import { subscribeAuthState } from "../../lib/auth-state";
+import { bytesSha256Hex } from "../../lib/blob-sha256";
 import {
   captureSavedPageHotCacheScope,
   isSavedPageHotCacheScopeCurrent,
@@ -334,8 +335,9 @@ export async function seedVerifiedFontAssetBytes(
     if (file.bytes.byteLength !== file.sizeBytes) continue;
     const own = new Uint8Array(file.bytes.byteLength);
     own.set(file.bytes);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", own));
-    const sha = [...digest].map((value) => value.toString(16).padStart(2, "0")).join("");
+    // Not crypto.subtle: the print page's plain-HTTP origin has none, and
+    
+    const sha = await bytesSha256Hex(own);
     if (sha !== file.sha256.toLowerCase()) continue;
     const key = `${scope.principal}:${scope.sessionEpoch}:${file.attachmentId}:${file.sha256}`;
     resolvedBuffers.set(key, own.buffer);
@@ -404,12 +406,7 @@ export async function verifiedFontAssetBytes(
         bytes.set(chunk, cursor);
         cursor += chunk.byteLength;
       }
-      const digest = new Uint8Array(
-        await crypto.subtle.digest("SHA-256", bytes),
-      );
-      const sha = [...digest]
-        .map((value) => value.toString(16).padStart(2, "0"))
-        .join("");
+      const sha = await bytesSha256Hex(bytes);
       if (sha !== file.sha256 || !isSavedPageHotCacheScopeCurrent(scope))
         throw new Error("document_font_asset_changed");
       resolvedBuffers.set(key, bytes.buffer);
@@ -530,16 +527,9 @@ export async function installEmbeddedDocumentFonts(
       const bytes = served.slice();
       if (bytes.length !== file.sizeBytes || bytes.length < 32)
         throw new Error("document_font_asset_changed");
-      const digest = new Uint8Array(
-        await crypto.subtle.digest("SHA-256", bytes.slice().buffer),
-      );
+      const sha = await bytesSha256Hex(bytes);
       assertCurrent();
-      if (
-        [...digest]
-          .map((value) => value.toString(16).padStart(2, "0"))
-          .join("") !== file.sha256 ||
-        !isSavedPageHotCacheScopeCurrent(scope)
-      )
+      if (sha !== file.sha256 || !isSavedPageHotCacheScopeCurrent(scope))
         throw new Error("document_font_asset_changed");
       preparedBuffers.set(
         `${scope.principal}:${scope.sessionEpoch}:embedded:${file.sha256}`,

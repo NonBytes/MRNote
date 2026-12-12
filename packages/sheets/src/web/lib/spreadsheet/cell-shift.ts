@@ -47,6 +47,7 @@ import {
 import { MAX_CONDITIONAL_AREAS } from "@mrnote/core/web/lib/spreadsheet/conditional-format.ts";
 import { parseA1Range } from "@mrnote/core/web/lib/spreadsheet/print-settings.ts";
 import { cellHoldsSheetEndContent, drawingAnchorClosedByDelete, shiftDrawingAnchorLines } from "@mrnote/core/web/lib/spreadsheet/structural.ts";
+import { isMaterializedLineStyleBlank } from "@mrnote/core/web/lib/spreadsheet/line-styles.ts";
 import { spreadsheetObjectOffsetsLayoutRelative } from "@mrnote/core/web/lib/spreadsheet/layout-relative-anchor.ts";
 
 export interface ShiftCellRange {
@@ -1427,6 +1428,12 @@ function rewriteCellFormula<T extends ShiftFormulaCell>(
 
 
 
+function lineBlanksHoldSheetEnd(): boolean {
+  return (globalThis as { __xlsxSheetEndLineBlanksHoldOff?: unknown }).__xlsxSheetEndLineBlanksHoldOff === true;
+}
+
+
+
 
 
 
@@ -1451,6 +1458,9 @@ export function insertCellsShiftDropsCells(
     if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
     const cell = cells[key];
     if (!cell || typeof cell !== "object" || !cellHoldsSheetEndContent(cell)) continue;
+    // A blank a row or column format opened onto the grid runs off with that
+    
+    if (isMaterializedLineStyleBlank(cell) && !lineBlanksHoldSheetEnd()) continue;
     if (direction === "down") {
       if (col >= r.c1 && col <= r.c2 && row >= r.r1 && row + height >= maxRows) return true;
     } else if (row >= r.r1 && row <= r.r2 && col >= r.c1 && col + width >= maxCols) {

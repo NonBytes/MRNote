@@ -1059,6 +1059,60 @@ export function chartRowsWithPointStyle<Row extends { readonly pointIndex: numbe
   return next.length ? next : undefined;
 }
 
+/** What one paint command changes together: a fill is one kind (solid, gradient, pattern, picture), a line's colour one. */
+const SERIES_PAINT_GROUPS: readonly (readonly string[])[] = [
+  ["fill", "shapePaint.fillGradient", "shapePaint.fillPattern", "shapePaint.fillPicture", "shapePaint.fillPictureOptions", "shapePaint.fillAlpha"],
+  ["outline", "shapePaint.lineGradient", "shapePaint.lineAlpha"],
+];
+
+const flatPaint = (style: object | null | undefined): Record<string, unknown> => {
+  const { shapePaint, ...rest } = (style ?? {}) as Record<string, unknown>;
+  const flat: Record<string, unknown> = {};
+  for (const key of ["fill", "outline", "effect"]) if (rest[key] !== undefined) flat[key] = rest[key];
+  for (const [key, value] of Object.entries((shapePaint ?? {}) as object)) if (value !== undefined) flat[`shapePaint.${key}`] = value;
+  return flat;
+};
+
+/**
+ * `sliceStyles` after series S was formatted from `before` to `after`: what
+ * changed of its fill, line or effects is given to each of its points that
+ * has a paint of its own, the rest of which stays -- Office formats a series'
+ * points with it (truth c69series, PowerPoint: a fill given to a pie's series
+ * is written into its `c:spPr` and into every `c:dPt`, each point's own line
+ * kept; a line the same way). Left alone, the points went on drawing the
+ * paint of their own and the command changed nothing on a pie whose slices
+ * are coloured one by one, as most imported ones are.
+ */
+export function chartPointsWithSeriesPaint<Row extends { readonly pointIndex: number; readonly seriesIndex?: number }>(
+  rows: readonly Row[] | undefined,
+  seriesIndex: number,
+  before: object | null | undefined,
+  after: object,
+): Row[] | undefined {
+  const was = flatPaint(before);
+  const now = flatPaint(after);
+  const changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(
+    (key) => JSON.stringify(was[key]) !== JSON.stringify(now[key]),
+  );
+  const keys = new Set(changed.flatMap((key) => SERIES_PAINT_GROUPS.find((group) => group.includes(key)) ?? [key]));
+  return rows?.map((row) => {
+    if (!keys.size || (row.seriesIndex ?? 0) !== seriesIndex) return row;
+    const own = flatPaint(row);
+    if (!Object.keys(own).length) return row;
+    for (const key of keys) {
+      if (now[key] === undefined) delete own[key];
+      else own[key] = now[key];
+    }
+    const { fill: _fill, outline: _outline, effect: _effect, shapePaint: _shapePaint, ...rest } = row as Record<string, unknown>;
+    const shapePaint: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(own)) {
+      if (key.startsWith("shapePaint.")) shapePaint[key.slice(11)] = value;
+      else rest[key] = value;
+    }
+    return { ...rest, ...(Object.keys(shapePaint).length ? { shapePaint } : {}) } as unknown as Row;
+  });
+}
+
 /**
  * What Format Data Point shows and edits for series S's point P: its own row,
  * or, before it has one, its series' paint -- what Office copies into a

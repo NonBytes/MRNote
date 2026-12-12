@@ -1375,7 +1375,7 @@ export function PdfTextEditingContextRibbon({
                     disabled={!capabilities.wordArt.enabled}
                     disabledReason={capabilities.wordArt.enabled ? undefined : capabilities.wordArt.reason}
                     hasMenuIndicator
-                    icon={<OfficeWordArtPreview paint={model.textPaint ?? OFFICE_WORDART_GALLERY_RECIPES[0]!.paint} sample="A" />}
+                    icon={<OfficeWordArtPreview paint={model.textPaint ?? OFFICE_WORDART_GALLERY_RECIPES[0]!.paint} sample="A" size={18} />}
                     label={labels.wordArt}
                     testId="pdf-text-context-wordart"
                     variant="icon"
@@ -1401,7 +1401,7 @@ export function PdfTextEditingContextRibbon({
                           onSelect={() => dispatch("wordArt", { type: "textPaint", paint: pdfTextBoxTextPaint(recipe.paint) })}
                           style={{ justifyContent: "center", height: 40, padding: 0 }}
                         >
-                          <OfficeWordArtPreview paint={recipe.paint} sample="A" />
+                          <OfficeWordArtPreview paint={recipe.paint} sample="A" size={28} />
                         </DropdownMenuItem>
                       );
                     })}

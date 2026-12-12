@@ -167,6 +167,7 @@ import {
 import PdfOcrAcceptanceReview from "./pdf/PdfOcrAcceptanceReview";
 import PdfPrintPreflight from "./pdf/PdfPrintPreflight";
 import PdfComparePanel from "./pdf/PdfComparePanel";
+import PdfDocumentTranslationDialog from "@mrnote/core/web/components/notebook/contents/pdf/PdfDocumentTranslationDialog.tsx";
 import PdfTranslationPreflight, {
   type PdfTranslationPhase,
   type PdfTranslationScope,
@@ -998,6 +999,12 @@ import {
   type PdfResetFormScope,
 } from "@mrnote/core/web/lib/pdf/acroform.ts";
 import { readerOwnedExportObjects } from "../../../lib/pdf/reader-export-objects";
+import {
+  managedObjectDrawnAs, pdfManagedObjectDrawnFrames, pdfPageOmission, sameManagedObjectFrame,
+  type ManagedObjectPageFrame, type PdfPageObjectDrawing,
+} from "../../../lib/pdf/managed-object-page-frame";
+import { hidePaintedHighlights, pdfPaintedMarkupBoxes, type PdfPaintedBox } from "../../../lib/pdf/painted-markups";
+import { pdfManagedDecorationFormRanges, pdfWithoutManagedDecorationsFilter } from "../../../lib/pdf/decoration-preview-page";
 import {
   PDFJS_ANNOTATION_MODE_ENABLE_STORAGE,
   syncPdfCommentVisibilityStorage,
@@ -2108,6 +2115,9 @@ type PendingNoteRowPlace = Readonly<{
 function samePlace(a: { x: number; y: number }, b: { x: number; y: number }): boolean {
   return Math.abs(a.x - b.x) <= 0.05 && Math.abs(a.y - b.y) <= 0.05;
 }
+
+/** A page's operator list, as what it draws of MRNote's own is read from it. */
+type PdfDrawnOperatorList = { readonly fnArray: ArrayLike<number>; readonly argsArray: ArrayLike<unknown> };
 
 export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewDownloadUrl, deterministicPreview = false, ribbonQuickActions, ribbonActionRail, documentFind, nativeTextOpener, ribbonQuickActionTail, ribbonQuickOverflowOnlyTail, ribbonSaveStatus, ribbonSaveStatusLabel, annotationContextWritable = true, nativeAnnotationWriteGeneration = "standalone", ribbonInsertPageCommands, onPageOrganizerApply, onRotatePagesShownAhead, managedOutline, onManagedOutlineMutation, onSourceOutlineEdit, managedOutlineBusy, managedOutlineDisabledReason, onDownload, onDownloadSavedRevision, onGuestExportRequest, preferAnnotatedDownload, annotatedDownloadEnabled = true, onReaderExportEditsChange, onReaderExportEditCountChange, onVisualMaskOutputRiskChange, nativeFormWriteAuthority, nativeFormFields, onNativeFormFieldChange, onNativeFormAuthoringChange, nativeFormAuthoringDisabledReason, onNativeFormPendingChange, onCopilotFormInventory, onNativeFormFlushReady, downloadWithAnnotationsRequestId, downloadWithAnnotationsPolicyAction, onDownloadWithAnnotationsSettled, onPageChange, onCurrentInsertedPageChange, onNavigationPanelChange, navigationPanelCloseRequest, annotationListHost, onNativePageRotationsChange, notebookId, pageId, livePageId, liveTransformRoom, ocrSourcePageId, initialPage, initialPageIntentGeneration, navigateToPageRequest, singlePageLock, showPageSlotRequest, onRequestPageSummary, onPageTextChange, onNativeListTextSelectionChange, onPlacedAnnotationSelectionChange, onNativeListTextExtraTargetsChange, onNativeTextAnnotationsChange, onNativeFreeTextCandidatePage, onNativeTextMarkupAnnotationsChange, onNativeInkAnnotationsChange, onManagedInkUpsert, onManagedInkDelete, onManagedInkErase, liveInkAwareness = null, taskPaneDocks = null, nativeSourceInkStrokes = EMPTY_NATIVE_SOURCE_INK_STROKES, onNativeSourceInkDelete, onNativeSourceInkTransform, onNativeSourceInkStyle, onNativeShapeAnnotationsChange, onManagedShapeUpsert, onManagedAreaHighlightUpsert, onManagedShapeDelete, nativeShapes, heldNativeAnnotations: heldNativeAnnotationsProp = null, heldManagedInkStrokes, discardedReaderRowIds, onManagedMeasurementUpsert, onManagedMeasurementDelete, nativeMeasurements, onManagedSignatureUpsert, onManagedSignatureDelete, nativeSignatures, managedSignatureAppearanceReady = false, onNativeStampAnnotationsChange, onManagedStampUpsert, onNativeImageInsert, onManagedStampDelete, nativeStamps, onManagedLinkUpsert, onManagedLinkDelete, nativeLinks, onNativeLinkAnnotationsChange, nativeSourceLinks, nativeSourceLinkDisabledReason, onNativeSourceLinkUpsert, onNativeSourceLinkTransform, onNativeSourceLinkDelete, onNativeSourceLinksDeleteAll, nativeSourceStamps, onNativeSourceStampTransform, onNativeSourceStampDelete, onNativeFreeTextAnnotationsChange, nativeSourceFreeTexts, onNativeSourceFreeTextTransform, onNativeSourceFreeTextDelete, onNativeSourceFreeTextEdit, managedStampAppearanceReady = false, nativeSourceShapes, onNativeSourceShapeTransform, onNativeSourceShapeDelete, onNativeSourceShapeStyle, managedShapeAppearanceReady = false, nativeTextMarkups, nativeSourceTextMarkups = EMPTY_NATIVE_SOURCE_TEXT_MARKUPS, onNativeSourceTextMarkupSelect, nativeSourceTextNotes = EMPTY_NATIVE_SOURCE_TEXT_NOTES, onNativeSourceTextNoteSelect, onManagedTextMarkupUpsert, onManagedTextMarkupUpsertGroups, onManagedTextMarkupUpsertMany, onManagedTextMarkupDelete, onManagedProofingUpsert, onManagedNoteUpsert, managedNotePlaces, savedManagedNotePlaces, onStoredManagedNotePlaceRead, onManagedNoteDelete, onManagedCommentBatchDelete, managedTextMarkupAppearanceReady = false, onPageTextBoxesChange, documentTitle, dataItemId, engineReaderResourceId = null, nativePlanners: hostNativePlanners, annotationReadScope, sourceDocumentRevision: savedDocumentRevision, onOrdinaryNoteSourcePrepareReady, sourceByteGenerationKey: savedByteGenerationKey, sourceSha256: savedSha256, workingSource, documentPageStructure, onDocumentPageStructureRejected, onDocumentPageMapChange, nativeTextSourceHandoff, initialRibbonTab, onRibbonTabChange, entryPainting, onFirstVisiblePaint, onPageSourcePainted, onSourceRiskSnapshotChange, lossyCompressionSource, lossyCompressionWritable = false, pageRotations, deletedPages, insertedPages, pageMoves, textBoxEdits, nativeTextBoxLayouts, readNativeKeptTextBlocks, cropBoxes, documentDecorations, documentDecorationsNative = false, documentDecorationsNativeAppearanceReady = false, onDocumentDecorationsChange, onDocumentDecorationsDraftDiscard, nativePageLabelRanges, onNativePageLabelRangesApply, onUploadWatermarkImage, nativeFileAttachments = [], onNativeFileAttachmentUpsert, onNativeFileAttachmentMove, onNativeFileAttachmentDelete, nativeFileAttachmentBusy = false, nativeFileAttachmentDisabledReason, onNativePageImport, onNativePageReplace, nativePageImportBusy = false, nativePageImportDisabledReason, nativePageReplaceDisabledReason, nativeInkStrokes, nativeImageOverlays, resolveNativeImageOverlayUrl, resolveNativeImageOverlayBytes, enablePageOps = false, onEditContent, onPrepareNativeTextEdit, onWarmNativeTextEdit, nativeTextWarmHold = false, onNativeVectorGeometryCommit, onNativeImageActivate, onNativePictureCommit, onNativePictureOriginal, onNativePictureAltRead, onNativePictureOriginRead, onNativeVectorDeleteCommit, onNativeVectorDuplicateCommit, onNativeVectorReorderCommit, onNativeVectorReorderCommitAll, onNativeContentReorderCommit, onNativeVectorStyleCommitAll, onNativeVectorDeleteCommitAll, onNativeVectorGeometryCommitAll, onNativeVectorMergeCommit, onNativeVectorDuplicateCommitAll, onNativeVectorPasteContent, nativeVectorGeometryBusy = false, nativeVectorGeometryDisabledReason, nativeVectorWriteSettling = false, nativeDocumentWriteBusy = false, nativeVectorWriterSourceSha256 = null, nativeVectorProvisionalTargetSinkRef, nativeVectorPageShapeBoxesRef, nativeGestureWritePendingRef, nativeCachedPaintShowRef, onNativeVectorSelectionActiveChange, onNativeVectorStyleCommit, nativeVectorStyleBusy = false, nativeVectorStyleDisabledReason, nativeTextEditingActive = false, onNativeTextContinuationCaptureChange, onNativeTextQueuedOpen, onNativeTextKeptDrag, onNativeTextEditModeActiveChange, contentEditExitSignal = 0, lineAnnotateRequest = null, contentEditEnterSignal = 0, handToolSignal = 0, insertTextSignal = 0, onContentEditModeExit, onCurrentAuthorChange, editContentDisabledReason, editContentModeDisabledReason, editContentModeDisabledTransient = false, editContentBusy = false, onInsertText, onInsertBlankPageBeside, textBoxAuthoring, tableAuthoring, chartAuthoring, nativeImageInsertRequestId = 0, onCropPage, onPageSizeApply, onTaggedTextApply, heldPageLabelRanges, heldPageGeometries: heldPageGeometriesProp, heldPageImports, pageSizeOriginalSizes, pageSizeDisabledReason, onEraseRegion, onSplitPages, splitPageDisabledReason, onOpenPageBackground, pageBackgroundOpen = false, pageBackgroundBusy = false, pageBackgroundDisabledReason, onCreateEditableVersion, onConvertToSpreadsheet, onConvertToPresentation, onOpenOfficeConversion, onOfficeConversionPrepare, officeProjectionDisabledReason, isCreatingEditableVersion, rangeSource }: PDFViewerProps) {
   // The planners and writers this viewer's engine calls go through: the
@@ -4724,6 +4734,124 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       ),
     [documentDecorations, localDocumentDecorations],
   );
+  const effectiveDocumentDecorationsRef = useRef(effectiveDocumentDecorations);
+  effectiveDocumentDecorationsRef.current = effectiveDocumentDecorations;
+  // The decorations changed since the document shown was opened, and it does
+  // not hold them yet: its pages are drawn without their own and the overlay
+  // draws the new ones at once. An edited watermark stood as it was, and a
+  
+  const decorationsKey = JSON.stringify(effectiveDocumentDecorations);
+  const decorationsShownRef = useRef<{ document: PdfDocument | null; key: string; ahead: boolean }>({
+    document: pdfDoc, key: decorationsKey, ahead: false });
+  if (decorationsShownRef.current.document !== pdfDoc) {
+    decorationsShownRef.current = { document: pdfDoc, key: decorationsKey, ahead: false };
+  } else if (decorationsShownRef.current.key === decorationsKey) {
+    decorationsShownRef.current.ahead = false;
+  } else if (!documentDecorationsNative) {
+    decorationsShownRef.current.ahead = true;
+  }
+  const decorationsAhead = decorationsShownRef.current.ahead;
+  // The placed objects being deleted: off the page at once, frame and all.
+  // One stood until its write came back, a stamp drawn twice meanwhile --
+  
+  const [leavingAnnotations, setLeavingAnnotations] = useState<ReadonlySet<string>>(() => new Set());
+  const markAnnotationLeaving = useCallback((key: string, leaving: boolean) => {
+    setLeavingAnnotations((current) => {
+      if (current.has(key) === leaving) return current;
+      const next = new Set(current);
+      if (leaving) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  // The pages whose drawing carries MRNote's decorations (noted as each is
+  // drawn): their decoration overlay stands aside.
+  const [pagesDrawingDecorations, setPagesDrawingDecorations] = useState<ReadonlySet<number>>(() => new Set());
+  const notePageDrawsDecorations = useCallback((pageNumber: number, draws: boolean) => {
+    setPagesDrawingDecorations((current) => {
+      if (current.has(pageNumber) === draws) return current;
+      const next = new Set(current);
+      if (draws) next.add(pageNumber);
+      else next.delete(pageNumber);
+      return next;
+    });
+  }, []);
+  // Where each page as drawn holds the tables, charts and SmartArt made here
+  // (lib/pdf/managed-object-page-frame): what its canvas shows, which a
+  // change saved and not yet drawn again is ahead of. Read for a document
+  // that has any.
+  const [paintedMarkupsByPage, setPaintedMarkupsByPage] = useState<ReadonlyMap<number, readonly PdfPaintedBox[]>>(() => new Map());
+  const [drawnObjectsByPage, setDrawnObjectsByPage] = useState<ReadonlyMap<number, PdfPageObjectDrawing>>(() => new Map());
+  const drawnObjectsRef = useRef(new Map<number, PdfPageObjectDrawing>());
+  /** The frames each layer wants its page drawn without (`page:layer`). */
+  const objectOmissionsRef = useRef(new Map<string, readonly ManagedObjectPageFrame[]>());
+  const objectOmissionTimersRef = useRef(new Map<number, number>());
+  /** Pages whose canvas stands without something of the document's. */
+  const pagesDrawnWithoutRef = useRef(new Set<number>());
+  const renderPageRef = useRef<((pageNumber: number, densityOnly?: boolean | "canvas") => Promise<void>) | null>(null);
+  const omittedFramesOf = useCallback((pageNumber: number): readonly ManagedObjectPageFrame[] => [
+    ...(objectOmissionsRef.current.get(`${pageNumber}:chart`) ?? []),
+    ...(objectOmissionsRef.current.get(`${pageNumber}:table`) ?? []),
+  ], []);
+  const omitDrawnObjects = useCallback((
+    pageNumber: number, layer: "chart" | "table", frames: readonly ManagedObjectPageFrame[],
+  ) => {
+    const key = `${pageNumber}:${layer}`;
+    const before = objectOmissionsRef.current.get(key) ?? [];
+    if (JSON.stringify(before) === JSON.stringify(frames)) return;
+    objectOmissionsRef.current.set(key, frames);
+    const more = frames.some((frame) => !before.some((entry) => sameManagedObjectFrame(entry, frame)));
+    const waiting = objectOmissionTimersRef.current.get(pageNumber);
+    if (waiting !== undefined) window.clearTimeout(waiting);
+    // An object given back to the page is drawn by it a moment later: saved,
+    // the document that holds it as it is now may be on its way.
+    objectOmissionTimersRef.current.set(pageNumber, window.setTimeout(() => {
+      objectOmissionTimersRef.current.delete(pageNumber);
+      const shown = drawnObjectsRef.current.get(pageNumber);
+      if (!shown) return;
+      const omit = omittedFramesOf(pageNumber);
+      const wanted = (frame: ManagedObjectPageFrame) => omit.some((entry) => managedObjectDrawnAs(entry, frame, true));
+      if (shown.drawn.some(wanted) || shown.omitted.some((frame) => !wanted(frame))) {
+        void renderPageRef.current?.(pageNumber, "canvas");
+      }
+    }, more ? 0 : 1_000));
+  }, [omittedFramesOf]);
+  useEffect(() => {
+    const timers = objectOmissionTimersRef.current;
+    return () => { for (const timer of timers.values()) window.clearTimeout(timer); timers.clear(); };
+  }, []);
+  const drawnObjectFrameReadsRef = useRef(new Map<number, number>());
+  const pagesHoldObjectsRef = useRef(false);
+  pagesHoldObjectsRef.current = pagesHoldObjectsRef.current || Boolean(
+    chartAuthoring?.charts.length || chartAuthoring?.takenOut?.length ||
+      tableAuthoring?.tables.length || tableAuthoring?.takenOut?.length,
+  );
+  const readDrawnObjectFrames = useCallback((
+    pageNumber: number,
+    page: Awaited<ReturnType<PdfDocument["getPage"]>>,
+    rotation: PdfRotation,
+    /** The page's operator list, when the drawing has read it. */
+    drawnList: PdfDrawnOperatorList | null = null,
+    /** The frames it was drawn without. */
+    omitted: readonly ManagedObjectPageFrame[] = [],
+  ) => {
+    const read = (drawnObjectFrameReadsRef.current.get(pageNumber) ?? 0) + 1;
+    drawnObjectFrameReadsRef.current.set(pageNumber, read);
+    const take = (list: PdfDrawnOperatorList) => {
+      if (drawnObjectFrameReadsRef.current.get(pageNumber) !== read) return;
+      const drawn = pdfManagedObjectDrawnFrames(list.fnArray, list.argsArray, page.getViewport({ scale: 1, rotation }))
+        .filter((frame) => !omitted.some((entry) => entry.x === frame.x && entry.y === frame.y &&
+          entry.width === frame.width && entry.height === frame.height));
+      const next: PdfPageObjectDrawing = { drawn, omitted };
+      if (JSON.stringify(drawnObjectsRef.current.get(pageNumber)) === JSON.stringify(next)) return;
+      drawnObjectsRef.current.set(pageNumber, next);
+      setDrawnObjectsByPage((current) => new Map(current).set(pageNumber, next));
+    };
+    if (drawnList) take(drawnList);
+    else {
+      void page.getOperatorList({ annotationMode: PDFJS_ANNOTATION_MODE_ENABLE_STORAGE }).then(take).catch(() => {});
+    }
+  }, []);
   const nativeTextRangeIsDecorationRef = useRef<(page: number, start: number, end: number) => boolean>(() => false);
   nativeTextRangeIsDecorationRef.current = (page, start, end) => {
     // The words of a table, a chart or a SmartArt made here, which the page
@@ -4795,13 +4923,41 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       return { image: null, size };
     }
   }, []);
+  // The page as shown carries the decorations already written into it (page
+  
+  // the saved watermark stood under the one being edited, a few points off
+  
+  // page drawn again without them (lib/pdf/decoration-preview-page), or for
+  // the page as shown when it draws none of MRNote's.
+  const decorationPreviewRedrawRef = useRef<
+    ((pageNumber: number, shown: { src: string; width: number; height: number }) => Promise<string | null>) | null
+  >(null);
+  const decorationPreviewGenerationRef = useRef(0);
   const openDecorationDialog = useCallback(
     (kind: PdfDecorationKind, trigger: HTMLElement | null) => {
       decorationReturnFocusRef.current = trigger;
-      setDecorationPagePreview(captureDecorationPagePreview());
+      const captured = captureDecorationPagePreview();
+      const generation = ++decorationPreviewGenerationRef.current;
+      const pageNumber = currentPageRef.current;
+      const redraw = decorationPreviewRedrawRef.current;
+      const shown = captured.image;
+      if (shown && redraw && hasPdfDocumentDecorations(effectiveDocumentDecorations)) {
+        setDecorationPagePreview({ image: null, size: captured.size });
+        void redraw(pageNumber, shown)
+          .catch(() => null)
+          .then((src) => {
+            if (decorationPreviewGenerationRef.current !== generation) return;
+            setDecorationPagePreview({
+              image: src ? { ...shown, src } : shown,
+              size: captured.size,
+            });
+          });
+      } else {
+        setDecorationPagePreview(captured);
+      }
       setDecorationDialogKind(kind);
     },
-    [captureDecorationPagePreview],
+    [captureDecorationPagePreview, effectiveDocumentDecorations],
   );
   const commitDocumentDecorations = useCallback(
     async (nextValue: PdfDocumentDecorations) => {
@@ -5436,6 +5592,13 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
     selectionAuthorityIsCurrent: (() => boolean) | null;
     translatedText: string;
     error: string | null;
+  } | null>(null);
+  // Home / Featured > Full Translation: the translated copy that keeps the
+  // page (PdfDocumentTranslationDialog). Selected-text translation keeps the
+  // text dialog above.
+  const [documentTranslation, setDocumentTranslation] = useState<{
+    sample: string;
+    pageCount: number;
   } | null>(null);
   const translationSessionGenerationRef = useRef(1);
   const translationInFlightRef = useRef(false);
@@ -9032,6 +9195,53 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       ),
     [pageEdits, sourcePageRotations],
   );
+  decorationPreviewRedrawRef.current = async (pageNumber, shown) => {
+    const doc = pdfDocRef.current;
+    if (!doc || !(shown.width > 0 && shown.height > 0)) return null;
+    const page = await doc.getPage(pageNumber);
+    const list = await page.getOperatorList({ annotationMode: PDFJS_ANNOTATION_MODE_ENABLE_STORAGE });
+    const operationsFilter = pdfWithoutManagedDecorationsFilter(list.fnArray, list.argsArray);
+    if (!operationsFilter) return null;
+    const rotation = resolvedPageRotation(pageNumber);
+    const unit = page.getViewport({ scale: 1, rotation });
+    const factor = Math.min(1, 480 / Math.max(shown.width, shown.height));
+    const target = document.createElement("canvas");
+    target.width = Math.max(1, Math.round(shown.width * factor));
+    target.height = Math.max(1, Math.round(shown.height * factor));
+    const context = target.getContext("2d");
+    if (!context || !(unit.width > 0)) return null;
+    const viewport = page.getViewport({ scale: target.width / unit.width, rotation });
+    const ocgConfig = ocgConfigRef.current;
+    await page.render({
+      canvas: target,
+      canvasContext: context,
+      viewport,
+      annotationMode: PDFJS_ANNOTATION_MODE_ENABLE_STORAGE,
+      operationsFilter,
+      ...(ocgConfig ? { optionalContentConfigPromise: Promise.resolve(ocgConfig) } : null),
+    } as Parameters<typeof page.render>[0]).promise;
+    return target.toDataURL("image/png");
+  };
+  // A page drawn before its document had objects here (its first chart, the
+  // page's rows read after the page) is read once: nothing was known of it.
+  const objectPagesKey = pdfDoc
+    ? [...new Set([
+        ...(chartAuthoring?.charts ?? []), ...(tableAuthoring?.tables ?? []),
+      ].map((entry) => entry.page))].join(",")
+    : "";
+  useEffect(() => {
+    if (!pdfDoc || !objectPagesKey) return;
+    let cancelled = false;
+    for (const pageNumber of objectPagesKey.split(",").map(Number)) {
+      if (drawnObjectFrameReadsRef.current.has(pageNumber) || !renderedPagesRef.current.has(pageNumber)) continue;
+      void pdfDoc.getPage(pageNumber).then((page) => {
+        if (!cancelled && !drawnObjectFrameReadsRef.current.has(pageNumber)) {
+          readDrawnObjectFrames(pageNumber, page, resolvedPageRotation(pageNumber));
+        }
+      }).catch(() => {});
+    }
+    return () => { cancelled = true; };
+  }, [objectPagesKey, pdfDoc, readDrawnObjectFrames, resolvedPageRotation]);
   // A page turned is shown turned the moment it is pressed, as WPS turns
   // it: the bitmap it last painted is turned by CSS into its new box, in the
   // commit that gives the page its new box, until it is drawn again at its
@@ -13237,7 +13447,8 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       // on the bitmap was refused for nothing.
       const keptBitmap = !densityOnly && keptPaintedPagesRef.current.get(pageNumber) === activePdfDoc &&
         canvas.width > 0 && canvas.height > 0 && publishedCanvasFramesRef.current.has(canvas) &&
-        publishedCanvasDensityRef.current.get(canvas) === requestedDensity && readModeRef.current !== "invert";
+        publishedCanvasDensityRef.current.get(canvas) === requestedDensity && readModeRef.current !== "invert" &&
+        !pagesDrawnWithoutRef.current.has(pageNumber);
       keptPaintedPagesRef.current.delete(pageNumber);
       if (keptBitmap) vectorRouteMark("page-bitmap-kept", { page: pageNumber });
       else advanceDeskewCanvasBitmapEpoch();
@@ -13285,6 +13496,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       const visibilityStorage = (
         activePdfDoc as { annotationStorage?: PdfAnnotationStorageLike }
       ).annotationStorage;
+      let paintedAnnotations: readonly unknown[] = [];
       if (
         visibilityStorage &&
         typeof visibilityStorage.setValue === "function" &&
@@ -13296,6 +13508,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
         } catch {
           pageAnnotations = [];
         }
+        paintedAnnotations = pageAnnotations;
         if (!renderIsCurrent()) {
           advanceDeskewCanvasBitmapEpoch();
           if (renderLifecycleV2) {
@@ -13376,6 +13589,8 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
         rotation,
       });
       const ocgConfig = ocgConfigRef.current;
+      let drawnList: PdfDrawnOperatorList | null = null;
+      let drawnWithout: { frames: readonly ManagedObjectPageFrame[]; decorations: boolean } | null = null;
       if (!keptBitmap) {
       const hasPublishedFrame =
         publishedCanvasFramesRef.current.has(canvas) &&
@@ -13439,10 +13654,48 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
           renderParams as { optionalContentConfigPromise?: unknown }
         ).optionalContentConfigPromise = Promise.resolve(ocgConfig);
       }
+      // What the page draws of MRNote's own is read with the drawing, so its
+      // layers step aside in the same frame the drawing shows: read after it,
+      
+      const withoutDecorations = decorationsShownRef.current.ahead;
+      const ownDrawing = hasPdfDocumentDecorations(effectiveDocumentDecorationsRef.current) || withoutDecorations ||
+        pagesHoldObjectsRef.current
+        ? page.getOperatorList({ annotationMode: PDFJS_ANNOTATION_MODE_ENABLE_STORAGE }).catch(() => null)
+        : null;
+      // ...and left out of it: what the layers draw, or took out, themselves.
+      const withoutFrames = omittedFramesOf(pageNumber);
+      if (ownDrawing && (withoutDecorations || withoutFrames.length > 0)) {
+        drawnList = await ownDrawing;
+        if (!renderIsCurrent()) {
+          advanceDeskewCanvasBitmapEpoch();
+          discardRenderCanvas();
+          if (renderLifecycleV2) {
+            void cleanupPdfPageAfter(page);
+          }
+          return;
+        }
+        if (drawnList) {
+          const decorationRanges = withoutDecorations
+            ? pdfManagedDecorationFormRanges(drawnList.fnArray, drawnList.argsArray) : [];
+          const omission = pdfPageOmission(drawnList.fnArray, drawnList.argsArray,
+            page.getViewport({ scale: 1, rotation }), { frames: withoutFrames, decorationRanges });
+          if (omission) {
+            drawnWithout = { frames: omission.frames, decorations: decorationRanges.length > 0 };
+            (renderParams as { operationsFilter?: (index: number) => boolean }).operationsFilter = omission.filter;
+          }
+        }
+      }
       const renderTask = page.render(renderParams);
       renderTasksRef.current.set(pageNumber, renderTask);
       try {
         await renderTask.promise;
+        // (Never held up for long: past this the page shows, and it is read
+        // when it comes.)
+        if (ownDrawing && !drawnList) {
+          drawnList = await Promise.race([
+            ownDrawing, new Promise<null>((resolve) => { setTimeout(() => resolve(null), 600); }),
+          ]);
+        }
       } catch (err) {
         advanceDeskewCanvasBitmapEpoch();
         if (!isPdfRenderCancellation(err)) {
@@ -13597,17 +13850,49 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
         const paintedBytes = retainedPdfPrintSourceBytesRef.current;
         if (paintedBytes?.document === activePdfDoc && paintedBytes.sha256) {
           canvas.parentElement.dataset.pdfPaintedSha = paintedBytes.sha256;
-          storePagePaint(paintedBytes.sha256, pageNumber, canvas);
+          if (!drawnWithout) storePagePaint(paintedBytes.sha256, pageNumber, canvas);
         } else {
           delete canvas.parentElement.dataset.pdfPaintedSha;
         }
         onPageSourcePaintedRef.current?.(pageNumber, paintedSourceToken);
       }
       const paintedDocumentSha = activePdfDoc ? pdfDocumentShaRef.current.get(activePdfDoc) : undefined;
-      if (paintedDocumentSha && pdfDocRef.current === activePdfDoc) storePagePaint(paintedDocumentSha, pageNumber, canvas);
+      if (drawnWithout) pagesDrawnWithoutRef.current.add(pageNumber);
+      else pagesDrawnWithoutRef.current.delete(pageNumber);
+      if (paintedDocumentSha && !drawnWithout && pdfDocRef.current === activePdfDoc) storePagePaint(paintedDocumentSha, pageNumber, canvas);
       publishedCanvasDensityRef.current.set(canvas, requestedDensity);
       pageCanvasViewportScaleRef.current.set(canvas, viewport.scale);
       renderedPagesRef.current.add(pageNumber);
+      // Whether the page as drawn carries the decorations MRNote wrote into
+      
+      // over those: a watermark just saved stood twice on its page, the
+      // file's and the overlay's a few points apart, until the page reopened
+      
+      // ...and the markups it draws, whose washes here step aside with it: a
+      // highlight just made was washed twice, darker, until the saved
+      
+      const markups = pdfPaintedMarkupBoxes(paintedAnnotations, page.getViewport({ scale: 1, rotation }));
+      if (canvas.parentElement) hidePaintedHighlights(canvas.parentElement, markups);
+      setPaintedMarkupsByPage((current) =>
+        JSON.stringify(current.get(pageNumber) ?? []) === JSON.stringify(markups)
+          ? current : new Map(current).set(pageNumber, markups));
+      if (drawnWithout?.decorations) notePageDrawsDecorations(pageNumber, false);
+      else if (hasPdfDocumentDecorations(effectiveDocumentDecorationsRef.current) || decorationsShownRef.current.ahead) {
+        const note = (list: PdfDrawnOperatorList) => {
+          const draws = pdfManagedDecorationFormRanges(list.fnArray, list.argsArray).length > 0;
+          // (Out at once; the reader's next render takes it away.)
+          const overlay = draws ? canvas.parentElement?.querySelector<HTMLElement>('[data-testid="pdf-decoration-page-overlay"]') : null;
+          if (overlay) overlay.style.visibility = "hidden";
+          notePageDrawsDecorations(pageNumber, draws);
+        };
+        if (drawnList) note(drawnList);
+        else {
+          void page.getOperatorList({ annotationMode: PDFJS_ANNOTATION_MODE_ENABLE_STORAGE }).then(note).catch(() => {});
+        }
+      } else {
+        notePageDrawsDecorations(pageNumber, false);
+      }
+      if (pagesHoldObjectsRef.current) readDrawnObjectFrames(pageNumber, page, rotation, drawnList, drawnWithout?.frames);
       // The page now shows another source (the write's own bytes or the
       // saved revision). A settled stage that is not a lift (a group's)
       // steps aside; a lift stays until the page is seen to paint it where
@@ -14372,6 +14657,18 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
     },
     [pdfDoc, renderLifecycleV2, renderPageInner],
   );
+  renderPageRef.current = renderPage;
+  // The decorations got ahead of the document shown, or went back to what it
+  // holds: its pages are drawn without its own, or with them again.
+  useEffect(() => {
+    for (const pageNumber of pageRefs.current.keys()) {
+      if (decorationsAhead ? pagesDrawingDecorations.has(pageNumber) : pagesDrawnWithoutRef.current.has(pageNumber)) {
+        void renderPage(pageNumber, "canvas");
+      }
+    }
+    // Once per change: what a page draws is noted as it is drawn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decorationsAhead]);
 
   useEffect(() => {
     const root = scrollContainerRef.current;
@@ -18840,6 +19137,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       if (!current) throw new Error(t("highlightEdit.deleteFailed"));
       highlightMutationRef.current = true;
       readerDeletingHighlightIdsRef.current.add(annotationId);
+      markAnnotationLeaving(`highlight:${annotationId}`, true);
       const priorNative = managedTextMarkupSyncFromHighlight(current);
       let nativeDeleted = false;
       try {
@@ -18866,10 +19164,12 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       } finally {
         readerDeletingHighlightIdsRef.current.delete(annotationId);
         highlightMutationRef.current = false;
+        markAnnotationLeaving(`highlight:${annotationId}`, false);
       }
     },
     [
       highlights,
+      markAnnotationLeaving,
       onManagedTextMarkupDelete,
       onManagedTextMarkupUpsert,
       t,
@@ -19829,6 +20129,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       if (!current) return false;
       inkSavingRef.current = true;
       setInkSaving(true);
+      markAnnotationLeaving(`ink:${annotationId}`, true);
       let nativeDeleted = false;
       try {
         // A reader row with no copy in the PDF (its native write never
@@ -19858,11 +20159,13 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       } finally {
         inkSavingRef.current = false;
         setInkSaving(false);
+        markAnnotationLeaving(`ink:${annotationId}`, false);
       }
     },
     [
       inks,
       managedInkNativeWritable,
+      markAnnotationLeaving,
       onManagedInkDelete,
       onManagedInkUpsert,
     ],
@@ -20521,6 +20824,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       if (!current) return;
       signSavingRef.current = true;
       setSignSaving(true);
+      markAnnotationLeaving(`signature:${annotationId}`, true);
       try {
         await nativeDelete(annotationId, authorityGenerationAtStart, async () => {
           if (
@@ -20539,9 +20843,10 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       } finally {
         signSavingRef.current = false;
         setSignSaving(false);
+        markAnnotationLeaving(`signature:${annotationId}`, false);
       }
     },
-    [signatures],
+    [markAnnotationLeaving, signatures],
   );
 
   const findSignatureCommandTrigger = useCallback(() => {
@@ -20760,6 +21065,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       if (!current) return;
       stampSavingRef.current = true;
       setStampSaving(true);
+      markAnnotationLeaving(`stamp:${annotationId}`, true);
       let nativeDeleteCommitted = false;
       try {
         // Delete the original-package object first. If that fails, the reader
@@ -20789,9 +21095,10 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       } finally {
         stampSavingRef.current = false;
         setStampSaving(false);
+        markAnnotationLeaving(`stamp:${annotationId}`, false);
       }
     },
-    [onManagedStampDelete, onManagedStampUpsert, stamps],
+    [markAnnotationLeaving, onManagedStampDelete, onManagedStampUpsert, stamps],
   );
 
   // A picture placed on a page: Insert > Image's writes it into the page's
@@ -23720,6 +24027,7 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       };
       shapeSavingRef.current = true;
       setShapeSaving(true);
+      markAnnotationLeaving(`shape:${annotationId}`, true);
       let nativeDeleteCommitted = false;
       try {
         if (
@@ -23755,11 +24063,13 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
         settleVisualMaskMutation();
         shapeSavingRef.current = false;
         setShapeSaving(false);
+        markAnnotationLeaving(`shape:${annotationId}`, false);
       }
     },
     [
       advanceShapeMutationEpoch,
       beginVisualMaskShapeMutation,
+      markAnnotationLeaving,
       onManagedShapeDelete,
       onManagedShapeUpsert,
       selectPlacedAnnotation,
@@ -25841,10 +26151,15 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
                               (stroke) => stroke.id === selectedPlaced.id,
                             )
                           : redactions.some((r) => r.id === selectedPlaced.id);
+    // The shapes are read again for each revision of the document, none of
+    // them listed meanwhile: a shape moved was deselected by its own save,
+    
+    if (!alive && selectedPlaced.kind === "shape" && shapesHydrationStatusForCurrentDocument === "pending") return;
     if (!alive) clearPlacedAnnotationSelection();
   }, [
     clearPlacedAnnotationSelection,
     selectedPlaced,
+    shapesHydrationStatusForCurrentDocument,
     nativeSourceShapeSaving,
     nativeSourceStampSaving,
     loading,
@@ -45202,18 +45517,25 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       translationAbortRef.current?.abort();
       translationAbortRef.current = null;
       translationPreflightTriggerRef.current = trigger;
-      setTranslationDialog({
-        phase: "preflight",
-        target: "translate_en",
-        scope: "document",
-        selectionText: null,
-        selectionAuthorityIsCurrent: null,
-        translatedText: "",
-        error: null,
-      });
+      const pageCount = pdfDocRef.current?.numPages ?? 1;
+      setDocumentTranslation({ sample: "", pageCount });
+      // Some of the first page's words: the default language is not the
+      // document's own.
+      void getPageReadingText(1)
+        .then((text) =>
+          setDocumentTranslation((current) =>
+            current && !current.sample ? { ...current, sample: text.slice(0, 2000) } : current,
+          ),
+        )
+        .catch(() => undefined);
     },
-    [capturePdfOcrDocumentAuthority, pageId],
+    [capturePdfOcrDocumentAuthority, getPageReadingText, pageId],
   );
+  const readDocumentTranslationOriginal = useCallback(async (): Promise<Uint8Array> => {
+    const document = pdfDocRef.current as unknown as { getData?: () => Promise<Uint8Array> } | null;
+    if (!document?.getData) throw new Error("The PDF is not loaded.");
+    return document.getData();
+  }, []);
 
   const openSelectionTranslation = useCallback(
     (trigger: HTMLButtonElement | null) => {
@@ -53922,6 +54244,13 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
             managedTextMarkupAppearanceReady,
             dataItemId,
             documentDecorationsNativeAppearanceReady,
+            pagesDrawingDecorations,
+            drawnObjectsByPage,
+            paintedMarkupsByPage,
+            omitDrawnObjects,
+            decorationsAhead,
+            areaHighlightActive: false,
+            leavingAnnotations,
             onNativeFileAttachmentMove,
             onNativeFileAttachmentDelete,
             nativeFileAttachmentBusy,
@@ -54731,6 +55060,20 @@ export default function PDFViewer({ url: savedUrl, filename, downloadUrl, renewD
       ) : null}
 
       {null}
+
+      {documentTranslation && pageId ? (
+        <PdfDocumentTranslationDialog
+          open
+          pageId={pageId}
+          notebookId={notebookId ?? null}
+          pageCount={documentTranslation.pageCount}
+          documentSample={documentTranslation.sample}
+          readOriginalBytes={readDocumentTranslationOriginal}
+          onShowSideBySide={(file) => setCompareFile(file)}
+          onClose={() => setDocumentTranslation(null)}
+          returnFocusRef={translationPreflightTriggerRef}
+        />
+      ) : null}
 
       {translationDialog ? (
         <PdfTranslationPreflight

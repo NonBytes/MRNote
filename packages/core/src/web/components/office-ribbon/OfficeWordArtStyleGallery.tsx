@@ -26,10 +26,15 @@ import styles from "./OfficeWordArtStyleGallery.module.css";
 export const OfficeWordArtPreview = memo(function OfficeWordArtPreview({
   paint,
   sample = "Aa",
+  size,
 }: {
   paint: OfficeTextPaint;
   /** The letters a tile draws (PowerPoint's WordArt sheet shows "Aa"). */
   sample?: string;
+  /** Its letters' size in px where it is not a gallery tile (whose letters
+   * are 64 px): a ribbon button's icon, a small menu tile. The whole sample
+   * -- outline, shadow, glow, its box -- is zoomed to it, as the tile is. */
+  size?: number;
 }) {
   return (
     <span
@@ -37,7 +42,11 @@ export const OfficeWordArtPreview = memo(function OfficeWordArtPreview({
       className={styles.sample}
       // No caret ever blinks in a sample, which is what the words' own layer is
       // for: forty of them were forty render passes in every frame of the window.
-      style={{ ...officeTextPaintCss(paint), willChange: "auto" }}
+      style={{
+        ...officeTextPaintCss(paint),
+        ...(size ? { zoom: size / 64 } : {}),
+        willChange: "auto",
+      }}
     >
       {sample}
     </span>

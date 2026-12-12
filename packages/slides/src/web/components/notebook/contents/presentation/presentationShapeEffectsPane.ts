@@ -21,7 +21,7 @@ import type { OfficeShapeFormatPaneSection } from "@mrnote/core/web/components/o
 import { officeEffectsPaneSections } from "@mrnote/core/web/components/office-ribbon/officeEffectsPaneSections.tsx";
 import { officeGroupCameraRotation, officeGroupCameraScene, type OfficeGroupCameraControl } from "@mrnote/core/web/lib/office-group-camera.ts";
 import { smartArtNodeWearsStyleBevel } from "@mrnote/core/web/lib/office-smartart/model.ts";
-import { presentationShapeEffectPatch, presentationShapeEffects } from "../../../../lib/presentation-shape-effects";
+import { presentationShapeEffectPatch, presentationShapeEffects } from "@mrnote/core/web/lib/presentation-shape-effects.ts";
 
 import { presentationEffectsPaneLabels } from "@mrnote/core/web/components/notebook/contents/presentation/presentationEffectsLabels.ts";
 

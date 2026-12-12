@@ -66,6 +66,9 @@ export interface PresentationSettledReceipt {
   layoutBands?: string[];
 }
 
+/** What a slide of its own colour map says of the background it follows (readings row 1214). */
+const OWN_MAP_BACKGROUND_KEYS = ["slideBackgroundInherited", "slideBackgroundFollowsOwnMap"] as const;
+
 /** The receipt as the server states it, or null when it is not one. */
 export function readPresentationSettledReceipt(value: unknown): PresentationSettledReceipt | null {
   const receipt = record(value);
@@ -252,7 +255,21 @@ export function readPresentationSettledSave(
     const kept = background
       ? Object.fromEntries(Object.entries(slide).filter(([key]) => !(SLIDE_BG_FIELDS as readonly string[]).includes(key)))
       : slide;
-    (next.slides as unknown[])[index] = { ...kept, ...(background ?? {}), blocks };
+    const settledSlide: Rec = { ...kept, ...(background ?? {}), blocks };
+    if (background) {
+      // What a slide of its own colour map follows, read again under the new
+      // theme with it (readings row 1214): the editor made it stale at the pick.
+      const draftSource = record(slide.source), storedSource = record(stored.source);
+      if (draftSource && storedSource && OWN_MAP_BACKGROUND_KEYS.some((key) => key in draftSource)) {
+        const source: Rec = { ...draftSource };
+        for (const key of OWN_MAP_BACKGROUND_KEYS) {
+          if (storedSource[key] === undefined) delete source[key];
+          else source[key] = structuredClone(storedSource[key]);
+        }
+        settledSlide.source = source;
+      }
+    }
+    (next.slides as unknown[])[index] = settledSlide;
   }
   if (receipt.themeOrigin) {
     const theme = record(draft.theme), identity = record(theme?.identity);

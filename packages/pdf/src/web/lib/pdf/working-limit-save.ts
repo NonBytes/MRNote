@@ -33,6 +33,58 @@ export function countPdfStartxref(bytes: Uint8Array, from = 0): number {
 /** The revisions the parser reads: bytes that hold this many take no edit. */
 export const PDF_WORKING_REVISION_CEILING = 32;
 
+
+
+
+
+
+
+
+
+
+
+
+
+export const PDF_WORKING_HEAD_ROOM_DEPTH = PDF_WORKING_REVISION_CEILING - 2;
+
+/** What the copy holds for the room question: queued edits, and whether its
+ * bytes are a save the server rewrote (the same content, deeper). */
+export type PdfWorkingRoomState = Readonly<{ pendingOperationIds: readonly unknown[]; rewritten: boolean }>;
+
+/**
+ * Whether a head this deep (xref sections; an upper bound reads as itself)
+ * waits for room before a line opens or a step is planned on it. Only when
+ * the copy holds something the server's rewrite frees: a file that is this
+ * deep as uploaded waits for nothing (the parser answers it as it is).
+ */
+export function pdfWorkingHeadNeedsRoom(depth: number | null, state: PdfWorkingRoomState | null): boolean {
+  return depth !== null && state !== null && depth > PDF_WORKING_HEAD_ROOM_DEPTH &&
+    (state.pendingOperationIds.length > 0 || state.rewritten);
+}
+
+/** The parser's (and the checkpoint's) refusal of bytes deeper than its
+ * ceiling. The first is also its answer to a chain that loops: told apart
+ * by who grew it (pdfRevisionChainLimitIsTransient). */
+const REVISION_CHAIN_LIMIT_MESSAGES: ReadonlySet<string> = new Set([
+  "PDF xref revision chain is unsupported.",
+  "This PDF has reached its supported revision limit.",
+]);
+
+export function isPdfRevisionChainLimitError(error: unknown): boolean {
+  return error instanceof Error && REVISION_CHAIN_LIMIT_MESSAGES.has(error.message);
+}
+
+/**
+ * A refusal of the copy's own depth: the copy grew the chain past the
+ * parser's ceiling with edits the server has not rewritten yet. It passes
+ * once the queue is saved and the copy takes the rewritten file -- never a
+ * line that is unsupported for good, never the engine's English.
+ */
+export function pdfRevisionChainLimitIsTransient(error: unknown, state: PdfWorkingRoomState | null): boolean {
+  return isPdfRevisionChainLimitError(error) && state !== null &&
+    (state.pendingOperationIds.length > 0 || state.rewritten);
+}
+
 /**
  * That bound for a head of the working copy, kept by digest: a head one edit
  * on from a head already counted is read from its old end only.

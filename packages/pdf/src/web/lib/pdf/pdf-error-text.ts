@@ -17,6 +17,7 @@ import { pdfEngineFailureMessageKey } from "./pdf-native-remote";
 import { MRAI_NATIVE_GLYPHS_READ_AS_BLANKS_MESSAGE, MRAI_NATIVE_TEXT_MOVE_REFUSALS } from "./engine/native/vocabulary";
 import { PDF_FALLBACK_NOT_FOUND_MESSAGE, PDF_FALLBACK_TEXT_BOX_SOURCE_MESSAGE } from "./source-text-fallback-copy";
 import { pdfReaderRefusalText } from "./reader-refusal-text";
+import { isPdfRevisionChainLimitError } from "./working-limit-save";
 
 
 
@@ -65,6 +66,11 @@ export function pdfErrorText(error: unknown, t: (key: string) => string, fallbac
   // saved. Its English, or a sentence that named no way out, reached the
   
   if (WORKING_SESSION_HELD_TOO_MUCH.has(error.message)) return t("pdf.pageWindow.heldEditsTooLarge");
+  // The copy's revisions reached the parser's ceiling ahead of the server's
+  // rewrite (edits queued behind slow saves): it passes once they are saved.
+  // Its English reached the reader as the reason a line was unsupported
+  
+  if (isPdfRevisionChainLimitError(error)) return t("pdf.pageWindow.workingCopyMiss.busy");
   // The working copy's write authority moved under an edit (the page's
   // version or access changed): its English reached the reader as-is
   

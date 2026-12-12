@@ -128,11 +128,26 @@ function isConnectionFailure(error: unknown): boolean {
  * Returns ``null`` for an error this module cannot place, so the caller keeps
  * its own wording for it.
  */
+/** A Word, Excel or PowerPoint file whose package the import's check
+ * refused (`OfficePackageInvalidError`, read by name: that module carries the
+ * zip reader): not a package at all, or a damaged one, told so. It read
+ * "Import failed, try again", which trying again never helps. null: any other
+ * error, or a package only too large unpacked for one request. */
+export function damagedOfficePackageReason(error: unknown): string | null {
+  const named = error as { name?: unknown; unpackedTooLarge?: unknown } | null;
+  if (error instanceof Error && named?.name === "OfficePackageInvalidError" && named.unpackedTooLarge !== true) {
+    return catalogText("upload.reason.mismatch");
+  }
+  return null;
+}
+
 export function uploadFailureReason(error: unknown, file: UploadFailureFile): string | null {
   const size = formatFileSize(file.size);
   if (isConnectionFailure(error)) {
     return catalogText("upload.reason.network");
   }
+  const damaged = damagedOfficePackageReason(error);
+  if (damaged) return damaged;
   const shape = errorShape(error);
   if (!shape) return null;
   const { status, code, details } = shape;
@@ -241,6 +256,18 @@ export function uploadFailureReason(error: unknown, file: UploadFailureFile): st
   }
   if (status === 429 || code === "rate_limited") {
     return catalogText("upload.reason.tooFast");
+  }
+  if (code === "document_parts_unread") {
+    // A long Word document opened from its start whose rest could not be
+    // read: its page stands and the original is kept, which a 500 must not
+    // read as the server being busy.
+    return catalogText("code.document_parts_unread") ?? catalogText("upload.reason.serverBusy");
+  }
+  if (code === "source_reading_needs_memory") {
+    // The same file's conversion ended at the server's memory limit twice in
+    // a day (the import already tried again once): not "try again in a
+    // moment" once more, but what the file needs (docs-speed 44).
+    return catalogText("code.source_reading_needs_memory") ?? catalogText("upload.reason.serverBusy");
   }
   if (code === "source_reading_interrupted") {
     // The server ran out of room or time reading the file (503, retryable;

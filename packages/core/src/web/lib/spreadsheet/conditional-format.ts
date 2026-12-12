@@ -629,6 +629,15 @@ export interface ConditionalTextContainsRule extends ConditionalDifferentialStyl
 
 
   formula?: string;
+  
+
+
+
+
+
+
+
+  noFormula?: true;
   textColor?: string;
   backgroundColor?: string;
 }
@@ -1941,6 +1950,7 @@ function normalizeTextContainsRule(
     const formula = r.formula.trim();
     if (formula !== "" && formula.length <= MAX_CONDITIONAL_FORMULA_LENGTH) rule.formula = formula;
   }
+  if (r.noFormula === true && rule.formula === undefined) rule.noFormula = true;
   applyColors(rule, colors);
   return rule;
 }
@@ -2083,7 +2093,7 @@ export function normalizeRule(
     rule &&
     typeof r.nativePriority === "number" &&
     Number.isSafeInteger(r.nativePriority) &&
-    r.nativePriority > 0 &&
+    r.nativePriority >= 0 &&
     r.nativePriority <= 2_147_483_647
   ) {
     rule.nativePriority = r.nativePriority;
@@ -3395,6 +3405,8 @@ export function resolveCellConditionalDisplay(
         break;
       }
       case "textContains": {
+        
+        if (rule.noFormula) continue;
         if (rule.formula !== undefined) {
           
           if (!opts.evalFormula) continue;

@@ -903,6 +903,33 @@ export function compactLineStyleCells<S extends LineStyledSheet>(sheet: S): S {
 /** A blank's style when it has none: compared, never written. */
 const NO_STYLE: LineStyle = Object.freeze({}) as LineStyle;
 
+
+
+
+
+
+
+
+
+
+export function isLineFormatBlankAt(sheet: object, key: string, cell: unknown): boolean {
+  if (isMaterializedLineStyleBlank(cell)) return true;
+  if (!cell || typeof cell !== "object" || Array.isArray(cell)) return false;
+  const blank = cell as LineStyledCell;
+  if (blank.value !== "" && blank.value !== undefined && blank.value !== null) return false;
+  if (Object.keys(blank).some((field) => !derivableBlankKey(blank, field))) return false;
+  const { rowStyles, columnStyles } = sheet as Partial<LineStyledSheet>;
+  if (!rowStyles && !columnStyles) return false;
+  const separator = key.indexOf(":");
+  if (separator <= 0) return false;
+  const row = Number(key.slice(0, separator));
+  const col = Number(key.slice(separator + 1));
+  if (!Number.isInteger(row) || !Number.isInteger(col)) return false;
+  const line = lineStyleAt(rowStyles, columnStyles, row, col);
+  if (!line || Object.keys(line).length === 0) return false;
+  return sameLineProtection(blank, line) && sameLineStyle(blank.style ?? NO_STYLE, lineLookOf(line));
+}
+
 /**
  * The line format after a patch, merged the way the caller merges a cell's
  * style (the same rules for cleared keys), for lines `from`..`to` of one axis.

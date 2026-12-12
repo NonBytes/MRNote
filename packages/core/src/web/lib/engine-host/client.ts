@@ -26,6 +26,7 @@
  */
 
 import { apiFetchRaw, isApiRequestError } from "../api";
+import { browserOfflineForApi } from "../api-reachability";
 import { EngineBlobAnswerError, readEngineBlobAnswer } from "./blob-answer";
 import type {
   EngineInput,
@@ -424,7 +425,7 @@ export async function callEngine<E extends EngineName, M extends EngineMethodNam
   input: EngineInput<E, M>,
   options: CallEngineOptions = {},
 ): Promise<EngineOutput<E, M>> {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+  if (browserOfflineForApi()) {
     throw new EngineUnavailableError("offline");
   }
   const path = `${ENGINE_HOST_PATH}/${encodeURIComponent(engine)}/${encodeURIComponent(method)}`;
@@ -469,7 +470,7 @@ export async function callEngine<E extends EngineName, M extends EngineMethodNam
 // when the server lost it. Never cached: a session call reads server state.
 
 function offlineCheck(): void {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new EngineUnavailableError("offline");
+  if (browserOfflineForApi()) throw new EngineUnavailableError("offline");
 }
 
 const sessionPath = (engine: string, sessionId?: string, tail?: string) =>

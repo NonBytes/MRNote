@@ -24,6 +24,7 @@ import { toggleListOffAtAnyLevel, togglePartOfOtherList } from "./partialListTog
 import { OrderedList } from "@tiptap/extension-list";
 import { Plugin } from "@tiptap/pm/state";
 import { listStyleTypeFromHtml, splitOrderedListsAtItemValues } from "./orderedListHtml";
+import { applyBulletRootDefinition, applyOrderedRootDefinitionToGroup, bulletRootNumberingAt } from "./listDefinitionGroups";
 import type { Node as PmNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import {
@@ -320,6 +321,15 @@ export const DocumentOrderedList = OrderedList.extend({
           if (definition && !normalized) return false;
           if (selectedHeadings(state))
             return commands.setHeadingListDefinition(normalized);
+          // An ordered list drawing from the numbering a bullet list states
+          // (reading 572): Word changes that numbering's level, for every
+          // list of its definition, and the list stays one instance
+          // (listDefinitionGroups.ts). A list style keeps the older path.
+          const bulletRoot = normalized && !options?.styleId ? bulletRootNumberingAt(state) : null;
+          if (bulletRoot && normalized) {
+            if (!dispatch) return true;
+            if (applyBulletRootDefinition(tr, bulletRoot, normalized)) return true;
+          }
           const root = outermostOrderedList(state);
           if (!root) return false;
           if (dispatch) {
@@ -331,6 +341,10 @@ export const DocumentOrderedList = OrderedList.extend({
                 : root.node.attrs.listStyleType,
               listStyleId: normalized ? (options?.styleId ?? null) : null,
             });
+            // Word changes the numbering's abstract definition: every list of it
+            // changes with this one (listDefinitionGroups.ts). A list style
+            // applied is a definition of the list's own.
+            if (normalized && !options?.styleId) applyOrderedRootDefinitionToGroup(tr, root.pos, root.node, normalized);
             // One definition numbers the whole tree: nested levels drop theirs.
             root.node.descendants((child, offset) => {
               if (child.type.name !== "orderedList") return true;

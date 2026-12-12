@@ -31,6 +31,7 @@ import {
 import {
   AddMarkStep,
   AttrStep,
+  canJoin,
   Mapping,
   RemoveMarkStep,
   ReplaceAroundStep,
@@ -968,6 +969,9 @@ function markInsertedParagraphMarks(
   return changed;
 }
 
+/** The nodes a table cell is (a header cell is one too). */
+const TABLE_CELL_NODE_NAMES = new Set(["tableCell", "tableHeader"]);
+
 /**
  * A deletion that ran across paragraph marks (a selection from one paragraph
  * into another): every paragraph whose mark lies inside the struck-through
@@ -982,16 +986,64 @@ function markInsertedParagraphMarks(
  */
 function markDeletedParagraphMarks(tr: Transaction, from: number, to: number): void {
   const author = stampedAttrs();
-  tr.doc.nodesBetween(from, to, (node, pos) => {
+  const cellEndMarkMoved = !(
+    typeof window !== "undefined" &&
+    (window as Window & { __docsCellEndMarkDeletionOff?: boolean }).__docsCellEndMarkDeletionOff === true
+  );
+  const markable = (node: ProseMirrorNode): boolean =>
+    node.isTextblock &&
+    PARAGRAPH_MARK_REVISION_ATTR in node.attrs &&
+    !normalizeParagraphMarkRevision(node.attrs[PARAGRAPH_MARK_REVISION_ATTR]);
+  // A mark this reviewer inserted and has not had accepted: deleting it takes
+  // the insertion back, as deleting one's own inserted words does.
+  const ownInsertedMark = (node: ProseMirrorNode): boolean => {
+    if (!node.isTextblock) return false;
+    const revision = normalizeParagraphMarkRevision(node.attrs[PARAGRAPH_MARK_REVISION_ATTR]);
+    return revision?.kind === "ins" && (revision.author ?? "").trim() === String(author.author ?? "").trim();
+  };
+  const insertionJoinOff =
+    typeof window !== "undefined" &&
+    (window as Window & { __docsCellEndInsertedMarkJoinOff?: boolean }).__docsCellEndInsertedMarkJoinOff === true;
+  // The boundaries (with the paragraph before each) to join once the walk is done.
+  const joins: Array<{ previousPos: number; at: number }> = [];
+  tr.doc.nodesBetween(from, to, (node, pos, parent, index) => {
     if (node.attrs[OBJECT_DELETION_REVISION_ATTR] != null) return false;
     if (!node.isTextblock) return true;
     const markAt = pos + node.nodeSize - 1;
-    if (
-      markAt >= from &&
-      markAt < to &&
-      PARAGRAPH_MARK_REVISION_ATTR in node.attrs &&
-      !normalizeParagraphMarkRevision(node.attrs[PARAGRAPH_MARK_REVISION_ATTR])
-    ) {
+    if (markAt >= from && markAt < to && markable(node)) {
+      if (
+        cellEndMarkMoved &&
+        parent &&
+        TABLE_CELL_NODE_NAMES.has(parent.type.name) &&
+        index === parent.childCount - 1
+      ) {
+        // A cell's last paragraph mark is the end-of-cell mark, which Word
+        // never deletes: deleting the cell's last paragraph with Track Changes
+        // on records the deletion on the paragraph mark before it, and a cell
+        // of one paragraph records nothing (office-truth rr80-cellmark:
+        // Backspace and Delete alike; Range.Delete of the last one is refused).
+        // Marked on the end-of-cell mark, the save could not write it and
+        // named the table (corpus R419-D01 WALK1, Clean Up under Track
+        // Changes). `window.__docsCellEndMarkDeletionOff = true`: as before.
+        const previous = index > 0 ? parent.child(index - 1) : null;
+        if (previous && markable(previous)) {
+          const previousPos = pos - previous.nodeSize;
+          tr.setNodeMarkup(previousPos, undefined, {
+            ...previous.attrs,
+            [PARAGRAPH_MARK_REVISION_ATTR]: { kind: "del", ...author },
+          });
+        } else if (previous && !insertionJoinOff && ownInsertedMark(previous)) {
+          // The mark before it is this reviewer's own insertion: Word takes
+          // the insertion back -- the two paragraphs are one again, no
+          // deletion recorded on any mark (as deleting one's own inserted
+          // words drops them). Another reviewer's inserted mark stays as it
+          // is (a mark holds one revision; Word would strike it over the
+          // insertion). `window.__docsCellEndInsertedMarkJoinOff = true`:
+          // nothing recorded, as before.
+          joins.push({ previousPos: pos - previous.nodeSize, at: pos });
+        }
+        return false;
+      }
       tr.setNodeMarkup(pos, undefined, {
         ...node.attrs,
         [PARAGRAPH_MARK_REVISION_ATTR]: { kind: "del", ...author },
@@ -999,6 +1051,13 @@ function markDeletedParagraphMarks(tr: Transaction, from: number, to: number): v
     }
     return false;
   });
+  // Last boundary first: a join moves only what follows it.
+  for (const { previousPos, at } of joins.sort((a, b) => b.at - a.at)) {
+    const previous = tr.doc.nodeAt(previousPos);
+    if (!previous || !previous.isTextblock || !canJoin(tr.doc, at)) continue;
+    tr.setNodeMarkup(previousPos, undefined, { ...previous.attrs, [PARAGRAPH_MARK_REVISION_ATTR]: null });
+    tr.join(at);
+  }
 }
 
 /**

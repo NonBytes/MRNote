@@ -21,6 +21,7 @@
  * only, for this tab, and are dropped a while after nothing shows them.
  */
 
+import { noteDocsImportStarted } from "../docs-first-editable-report";
 import { editableDocumentExtension } from "./editableDocumentFile";
 import { randomUUID } from "../random-uuid";
 import {
@@ -124,6 +125,8 @@ export function createLocalFilePreview(input: {
     failure: null,
   };
   entries.set(entry.id, entry);
+  // A Word file taken now: the page that comes of it is timed from here (DocsFirstEditable).
+  if (entry.kind === "document") noteDocsImportStarted(entry.id);
   // Shown by the window that opens next; dropped if none ever does.
   scheduleDrop(entry.id);
   emit();

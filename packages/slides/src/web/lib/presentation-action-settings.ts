@@ -91,6 +91,16 @@ export function presentationObjectActionSettings(
   };
 }
 
+
+
+
+
+
+
+export function presentationBlockTakesAction(block: { readonly type: string }): boolean {
+  return block.type === "shape" || block.type === "text" || block.type === "image" || block.type === "embed";
+}
+
 /**
  * The block with `settings` as its Action Settings, or null when nothing
  * changes or `settings` is not one this object can carry (a media action on

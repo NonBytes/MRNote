@@ -151,7 +151,10 @@ export function upgradedBlock(element: BoardElement, equations: UpgradeEquations
   if (element.kind === "text") return textBlock(element);
   if (element.kind === "equation") return equationBlock(element, equations.get(element.id));
   // P3: a picture (its attachment stays beside it) and an icon (PowerPoint's SVG graphic, its library id beside it)
-  if (element.kind === "image") return typeof element.data.attachment === "string" && element.data.attachment ? pictureBlock(element) : null;
+  // a video's first frame (mrlab «画布创作», data.video) is left as it is: the deck's picture block carries no video;
+  // nor a picture made by AI that keeps how it was made (data.recipe: a node that can be made again)
+  if (element.kind === "image")
+    return typeof element.data.attachment === "string" && element.data.attachment && !element.data.video && !element.data.recipe ? pictureBlock(element) : null;
   if (element.kind === "icon") return typeof element.data.icon === "string" && ICON_ID.test(element.data.icon) ? iconBlock(element) : null;
   return null;
 }
@@ -191,6 +194,14 @@ export function upgradeOps(elements: Iterable<BoardElement>, equations: UpgradeE
         base_version: element.version,
       } as BoardOp);
     }
+  }
+  // a video's first frame, or a picture that keeps how it was made, that a page from before those existed made a
+  
+  // stands now. The server refuses that upgrade from now on (ops.py), so it is not made a block again.
+  for (const element of all) {
+    const legacy = element.kind === "block" ? (element.data.legacy as { kind?: unknown; data?: Record<string, unknown> } | undefined) : undefined;
+    if (!legacy || legacy.kind !== "image" || !legacy.data || !(legacy.data.video || legacy.data.recipe)) continue;
+    ops.push({ op: "put", id: element.id, kind: "image", xywh: element.xywh, z: element.z, group_id: element.group_id, data: legacy.data, base_version: element.version } as BoardOp);
   }
   for (const element of all) {
     if (!UPGRADED_KINDS.has(element.kind) || element.data.legacy) continue;

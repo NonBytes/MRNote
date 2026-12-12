@@ -28,6 +28,7 @@ import {
 import { tintColor } from "../../../../lib/office-color-palette";
 import {
   CHART_STYLE_GALLERY_MAX,
+  chartLabelOverridesUnderAStyle,
   chartStyleFormat,
   chartStyleGalleryIds,
   chartStyleGalleryKey,
@@ -398,6 +399,9 @@ export function documentChartStyleAttrs(
   if (!style || !validateChartBlockAttrsV2(attrs).valid) return null;
   const format: ChartBlockFormat = { ...attrs.format };
   for (const key of OWNED_FORMAT_KEYS) delete format[key];
+  const labels = chartLabelOverridesUnderAStyle(attrs.format?.dataLabelOverrides);
+  if (labels) format.dataLabelOverrides = labels;
+  else delete format.dataLabelOverrides;
   const dark = id === "charcoal" || id === "blueprint";
   const count =
     attrs.chartType === "pie" && attrs.data.kind === "category"

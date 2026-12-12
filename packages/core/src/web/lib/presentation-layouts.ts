@@ -27,6 +27,7 @@ import { normalizeOfficeShapeShadow } from "./office-shape-paint";
 import { nativeSlideSizeLayoutProjection } from "./presentation-slide-size";
 import { ptToPx } from "./office-units";
 import {
+  MAX_PICTURE_BULLET_CHARS,
   dropNativeParagraphReceipts,
   isFlatEquivalentParagraphs,
   type SlideParagraph,
@@ -1160,6 +1161,8 @@ const NATIVE_LAYOUT_TOP_LEVEL_STYLE_KEYS = [
   // The theme slot of a layout box's solid fill / outline beside its colour.
   "themeColors",
 ] as const;
+/** A run's format no layout baseline states, which Reset clears with the rest of it (`a:rPr@baseline`, `@strike="dblStrike"`). */
+const NATIVE_RESET_RUN_ONLY_KEYS = ["superscript", "subscript", "strikeStyle"] as const;
 /**
  * Every field a layout baseline (`layoutStyle`) may state: the server's
  * `layout_receipt_fields.LAYOUT_STYLE_FIELDS`, which writes and checks it.
@@ -1194,6 +1197,9 @@ const NATIVE_LAYOUT_CARRIED_STYLE_KEYS = [
   // Whether the layout's face follows the theme's heading or body font
   // (API readings row 843), carried beside `fontFamily`.
   "themeFontRole",
+  // What the layout gives a first-level row beyond the baseline (API readings
+  // row 1202): Reset alone puts it back.
+  "levelOne",
 ] as const;
 const NATIVE_LAYOUT_STYLE_KEYS: ReadonlySet<string> = new Set([
   ...NATIVE_LAYOUT_STYLE_FIELDS,
@@ -1214,6 +1220,72 @@ function nativeLayoutTabStops(value: unknown): boolean {
       ["center", "right", "decimal"].includes(String(record.align))
     );
   });
+}
+
+/**
+ * The rest of what a layout gives a placeholder's first-level row
+ * (`layoutStyle.levelOne`, API readings row 1202): its list marker, Character
+ * Spacing, capitals and spacing, as a slide's own row is read. `nativeBullet`
+ * is the marker's drawing receipt; with `nativeBulletOnLabelOnly` a text box
+ * leaves it out (the gallery names the marker), as the import does.
+ */
+export interface NativeLayoutLevelOne {
+  bullet?: "none" | "bullet" | "number";
+  bulletChar?: string;
+  numberFormat?: string;
+  nativeBullet?: Record<string, unknown>;
+  nativeBulletOnLabelOnly?: boolean;
+  labelIndent?: { marL?: number; indent?: number };
+  lineSpacing?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+  letterSpacing?: number;
+  caps?: "small" | "all";
+}
+
+const NATIVE_LAYOUT_LEVEL_ONE_NUMBERS = ["lineSpacing", "spaceBefore", "spaceAfter", "letterSpacing"] as const;
+
+/** A baseline's `levelOne`, or null when it is not one the import writes. */
+export function parseNativeLayoutLevelOne(value: unknown): NativeLayoutLevelOne | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const text = (item: unknown, max: number) => typeof item === "string" && item.length > 0 && item.length <= max;
+  const number = (item: unknown) => typeof item === "number" && Number.isFinite(item) && Math.abs(item) <= 51_206_400;
+  const scalars = (item: unknown) =>
+    !!item &&
+    typeof item === "object" &&
+    !Array.isArray(item) &&
+    JSON.stringify(item).length <= 1_024 &&
+    Object.values(item as Record<string, unknown>).every(
+      (entry) => typeof entry === "boolean" || typeof entry === "string" || number(entry),
+    );
+  // A picture bullet's receipt holds the picture itself (`normalizeNativeBulletMarker`'s bound).
+  const marker = (item: unknown) => {
+    const { picture, ...rest } = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    return (
+      scalars(picture === undefined ? item : rest) &&
+      (picture === undefined || (text(picture, MAX_PICTURE_BULLET_CHARS) && /^data:image\/(?:png|jpeg|gif);base64,/i.test(picture as string)))
+    );
+  };
+  for (const [key, item] of Object.entries(record)) {
+    const ok =
+      key === "bullet"
+        ? item === "none" || item === "bullet" || item === "number"
+        : key === "bulletChar" || key === "numberFormat"
+        ? text(item, 64)
+        : key === "nativeBullet"
+        ? marker(item)
+        : key === "nativeBulletOnLabelOnly"
+        ? item === true
+        : key === "labelIndent"
+        ? scalars(item) &&
+          Object.entries(item as Record<string, unknown>).every(([name, entry]) => (name === "marL" || name === "indent") && number(entry))
+        : key === "caps"
+        ? item === "small" || item === "all"
+        : (NATIVE_LAYOUT_LEVEL_ONE_NUMBERS as readonly string[]).includes(key) && number(item);
+    if (!ok) return null;
+  }
+  return record as NativeLayoutLevelOne;
 }
 
 /** A layout box's theme colour references: `{ fill: { slot, rgb }, ... }`. */
@@ -1449,6 +1521,14 @@ function nativeLayoutStyle(value: unknown): Record<string, unknown> | null {
     }
     if (key === "themeFontRole") {
       if (item !== "heading" && item !== "body") return null;
+      continue;
+    }
+    if (key === "levelOne") {
+      // Reset's alone (`parseNativeLayoutLevelOne`, read again where it is
+      // used): one this editor cannot use takes nothing else with it. Refused
+      // here, a layout with a picture bullet made every slide's receipt
+      // malformed -- the deck's AI commands refused, New Slide, Layout and
+      
       continue;
     }
     if (key === "textShadowEffect") {
@@ -2894,6 +2974,9 @@ function isFreeTextBox(block: Record<string, unknown>): boolean {
   );
 }
 
+/** The formatting a list level gives its words (`_PPTX_LEVEL_STYLE_KEYS` in the API's reader, readings row 518). */
+const NATIVE_LEVEL_STYLE_KEYS = ["fontSize", "bold", "italic", "color", "fontFamily"] as const;
+
 /** A presentation slide as far as the reset helper needs to reason about it. */
 export interface ResettableSlide {
   layout?: unknown;
@@ -2927,6 +3010,17 @@ function nativeLayoutStyleValueEquals(left: unknown, right: unknown): boolean {
         nativeLayoutStyleValueEquals(leftRecord[key], rightRecord[key]),
     )
   );
+}
+
+
+
+
+
+
+
+
+function nativeOwnTextDirection(source: Record<string, unknown> | null): boolean {
+  return source?.nativeOwnTextDirection === true;
 }
 
 function nativeLayoutLiveValueInherits(
@@ -3079,8 +3173,13 @@ export function applyNativeLayoutToSlide(
   receipt: NativeLayoutCascadeReceipt,
   target: NativeLayoutCatalogEntryReceipt,
 ): ResettableSlide {
-  // A custom layout (no built-in type) reads as what its placeholders make it.
-  const layout = nativeLayoutModelLayoutId(target);
+  // The slide states the layout's built-in type, as the file read states it
+  // (`_PPTX_NATIVE_LAYOUT_ID_BY_TYPE`): a custom layout (no type) states none.
+  
+  // custom layouts took "Title Slide with Image" (title + body) and the slide
+  // said Title and Content, which the saved file reopens as no layout --
+  // every such slide a walk-reopen row though the file held the right one.
+  const layout = nativeLayoutIdFromType(target.layoutType) ?? DEFAULT_LAYOUT_ID;
   const currentLayoutPart =
     typeof slide.layoutId === "string" ? slide.layoutId : receipt.layoutPart;
   if (currentLayoutPart === target.layoutPart) return slide;
@@ -3145,6 +3244,18 @@ export function applyNativeLayoutToSlide(
       for (const key of NATIVE_LAYOUT_GEOMETRY_KEYS) delete next[key];
       Object.assign(next, baseline.layoutGeometry);
     }
+    if (next.type === "shape" && typeof next.text === "string") {
+      // The words' direction is the layout's on a placeholder read as a shape
+      // too (a vertical layout, readings row 1205).
+      const live = next.style && typeof next.style === "object" ? (next.style as Record<string, unknown>) : {};
+      if (!nativeOwnTextDirection(source) && nativeLayoutLiveValueInherits(live, currentBaseline.layoutStyle, "writingMode")) {
+        const style = { ...live };
+        if (baseline.layoutStyle.writingMode !== undefined) style.writingMode = baseline.layoutStyle.writingMode;
+        else delete style.writingMode;
+        if (Object.keys(style).length > 0) next.style = style;
+        else delete next.style;
+      }
+    }
     if (next.type === "text") {
       const originalLayoutStyle = currentBaseline.layoutStyle;
       const targetLayoutStyle = baseline.layoutStyle;
@@ -3163,7 +3274,7 @@ export function applyNativeLayoutToSlide(
           originalLayoutStyle,
           key,
         );
-        if (location === "authored") {
+        if (location === "authored" || (key === "writingMode" && nativeOwnTextDirection(source))) {
           continue;
         }
         if (Object.hasOwn(targetLayoutStyle, key)) style[key] = targetLayoutStyle[key];
@@ -3283,10 +3394,47 @@ export function nativeResetCanApply(
   return true;
 }
 
+/**
+ * A flat label's text as the rows a list is read in, one per line, each with
+ * its own runs: a Reset that gives the words their layout's marker states it
+ * row by row, as the reopened file does. Null where the runs are not the text.
+ */
+function nativeFlatTextRows(block: Record<string, unknown>): Record<string, unknown>[] | null {
+  const text = typeof block.text === "string" ? block.text : "";
+  if (!text) return null;
+  const runs = Array.isArray(block.runs) ? (block.runs as Record<string, unknown>[]) : [{ text }];
+  if (runs.map((run) => (typeof run?.text === "string" ? run.text : "")).join("") !== text) return null;
+  const rows: Record<string, unknown>[][] = [[]];
+  for (const run of runs) {
+    String(run.text).split("\n").forEach((piece, index) => {
+      if (index > 0) rows.push([]);
+      if (piece) rows[rows.length - 1]!.push({ ...run, text: piece });
+    });
+  }
+  const lines = text.split("\n");
+  return rows.map((row, index) => ({ text: lines[index], level: 0, bullet: "none", ...(row.length > 0 ? { runs: row } : {}) }));
+}
+
 function nativeResetTextDetails(
   block: Record<string, unknown>,
   target: Record<string, unknown>,
 ): void {
+  const levelOne = parseNativeLayoutLevelOne(target.levelOne);
+  // What the layout's text style gives each run (read on the runs, as the
+  // import reads a master's Character Spacing and capitals); a box whose
+  // words hold no run says it in its style.
+  const given: Record<string, unknown> = {
+    ...(levelOne?.letterSpacing !== undefined ? { letterSpacing: levelOne.letterSpacing } : {}),
+    ...((levelOne?.caps ?? target.caps) !== undefined ? { caps: levelOne?.caps ?? target.caps } : {}),
+    // The layout's face that follows the theme, on the runs as the import
+    // reads it: a theme picked after the Reset moves it (`themeFontRole`),
+    // which a face on the box says nothing of.
+    ...(typeof target.fontFamily === "string" && (target.themeFontRole === "heading" || target.themeFontRole === "body")
+      ? { fontFamily: target.fontFamily, themeFontRole: target.themeFontRole }
+      : {}),
+  };
+  const boxFormats = Object.fromEntries(Object.entries(given).filter(([key]) => key !== "fontFamily" && key !== "themeFontRole"));
+  let givenToRuns = false;
   const resetRun = (value: unknown): unknown => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     const run = { ...(value as Record<string, unknown>) };
@@ -3294,11 +3442,26 @@ function nativeResetTextDetails(
     if (rawStyle && typeof rawStyle === "object" && !Array.isArray(rawStyle)) {
       const style = { ...(rawStyle as Record<string, unknown>) };
       for (const key of NATIVE_LAYOUT_NESTED_STYLE_KEYS) delete style[key];
+      for (const key of NATIVE_RESET_RUN_ONLY_KEYS) delete style[key];
+      // Every level format is the level's again (readings row 518).
+      if (Array.isArray(style.inheritedKeys)) style.inheritedKeys = [...NATIVE_LEVEL_STYLE_KEYS];
       if (Object.keys(style).length > 0) run.style = style;
       else delete run.style;
     }
+    if (Object.keys(given).length > 0 && typeof run.text === "string" && run.text) {
+      run.style = { ...(run.style as Record<string, unknown> | undefined), ...given };
+      givenToRuns = true;
+    }
     return run;
   };
+  const marker = levelOne?.bullet ?? nativeLayoutParagraphBullet(target);
+  if (levelOne?.bullet && marker !== "none" && !Array.isArray(block.paragraphs)) {
+    const rows = nativeFlatTextRows(block);
+    if (rows) {
+      block.paragraphs = rows;
+      delete block.runs;
+    }
+  }
   if (Array.isArray(block.runs)) block.runs = block.runs.map(resetRun);
   // `a:pPr@lvl` is a slide-local selector.  The authenticated Reset writer
   // removes the complete direct pPr, so the reopened paragraph starts again
@@ -3307,7 +3470,29 @@ function nativeResetTextDetails(
   // package drew; retaining either after that removal would make the immediate
   // canvas disagree with the reopened package.
   dropNativeParagraphReceipts(block);
-  if (!Array.isArray(block.paragraphs)) return;
+  // Said on the runs, the face is not the box's too; Character Spacing and
+  // capitals are the box's where its words hold no run.
+  const boxGiven = () => {
+    if (givenToRuns) {
+      if (!given.fontFamily || !block.style) return;
+      const style = { ...(block.style as Record<string, unknown>) };
+      delete style.fontFamily;
+      if (Object.keys(style).length > 0) block.style = style;
+      else delete block.style;
+    } else if (Object.keys(boxFormats).length > 0) {
+      block.style = { ...(block.style as Record<string, unknown> | undefined), ...boxFormats };
+    }
+  };
+  if (!Array.isArray(block.paragraphs)) {
+    boxGiven();
+    return;
+  }
+  if (levelOne?.bulletChar !== undefined) block.bulletChar = levelOne.bulletChar;
+  if (levelOne?.numberFormat !== undefined) block.numberFormat = levelOne.numberFormat;
+  const drawn =
+    levelOne?.nativeBullet && (block.type === "shape" || !levelOne.nativeBulletOnLabelOnly) ? levelOne.nativeBullet : null;
+  if (marker !== "none" && drawn) block.nativeBullet = block.paragraphs.map(() => ({ ...drawn }));
+  const labelIndent = marker === "none" && block.type === "shape" ? levelOne?.labelIndent : undefined;
   block.paragraphs = block.paragraphs.map((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     const paragraph = { ...(value as Record<string, unknown>) };
@@ -3327,12 +3512,14 @@ function nativeResetTextDetails(
       delete paragraph[key];
     }
     paragraph.level = 0;
-    paragraph.bullet = nativeLayoutParagraphBullet(target);
+    paragraph.bullet = marker;
+    if (labelIndent && paragraph.text !== "") Object.assign(paragraph, labelIndent);
     if (Array.isArray(paragraph.runs)) {
       paragraph.runs = paragraph.runs.map(resetRun);
     }
     return paragraph;
   });
+  boxGiven();
   // A Reset can empty the rows of everything paragraph-local, and the importer
   // does not write a `paragraphs` record for rows that say nothing: a plain
   // single paragraph with no list structure, spacing, alignment or indent has
@@ -3364,6 +3551,8 @@ function nativeResetTextDetails(
 export function resetNativeSlideToLayout(
   slide: ResettableSlide,
   receipt: NativeLayoutCascadeReceipt,
+  /** A baseline under the deck's theme and master now (`nativeLayoutStyleUnderTheme`); the import's own without it. */
+  underTheme: (layoutStyle: Record<string, unknown>, block: Record<string, unknown>) => Record<string, unknown> = (style) => style,
 ): ResettableSlide {
   if (!nativeResetCanApply(slide, receipt)) return slide;
   const currentLayout = nativeResetCurrentLayout(slide, receipt);
@@ -3385,10 +3574,11 @@ export function resetNativeSlideToLayout(
       typeof source?.shapeId === "string"
         ? originalByShapeId.get(source.shapeId)
         : undefined;
-    const baseline = original
+    const target = original
       ? nativeLayoutTargetForPlaceholder(currentLayout, original)
       : null;
-    if (!baseline) return value;
+    if (!target) return value;
+    const baseline = { ...target, layoutStyle: underTheme(target.layoutStyle as Record<string, unknown>, block) };
     // Reset clears what the save clears: a placeholder whose formatting the
     // API cannot clear exactly is reset to its layout's frame alone (its
     // receipt names only a `geometry` override), and one it names nothing
@@ -3414,9 +3604,18 @@ export function resetNativeSlideToLayout(
           ? { ...(next.style as Record<string, unknown>) }
           : {};
       for (const key of NATIVE_LAYOUT_NESTED_STYLE_KEYS) delete style[key];
+      const levelOne = parseNativeLayoutLevelOne(baseline.layoutStyle.levelOne);
+      // A level's spacing the baseline does not say (a subtitle's, read off
+      // another master style) beside what it does.
+      const layoutStyle: Record<string, unknown> = { ...baseline.layoutStyle };
+      for (const key of ["lineSpacing", "spaceBefore", "spaceAfter"] as const) {
+        if (levelOne?.[key] !== undefined) layoutStyle[key] = levelOne[key];
+      }
       for (const key of NATIVE_LAYOUT_NESTED_STYLE_KEYS) {
-        if (Object.hasOwn(baseline.layoutStyle, key)) {
-          const value = baseline.layoutStyle[key];
+        // Capitals the level gives are its runs', as the import reads them.
+        if (key === "caps") continue;
+        if (Object.hasOwn(layoutStyle, key)) {
+          const value = layoutStyle[key];
           style[key] =
             key === "fontSize" && resized && typeof value === "number" && Number.isFinite(value)
               ? resized.scaleFont(value)

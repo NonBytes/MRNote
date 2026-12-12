@@ -29,6 +29,7 @@ import {
   MAX_TIMELINE_STEPS,
   newTimelineStepId,
   pruneSequence,
+  sequenceAfterUngroup,
   timelineAnimationAuthoringCapability,
   type TimelineStep,
 } from "./presentation-anim-timeline";
@@ -313,6 +314,25 @@ export function isPreservedDiagramMember(block: PresentationBlock): boolean {
   return Boolean(
     source && (asRecord(source.nativeSmartArtView) || typeof source.nativeSmartArtBlocker === "string"),
   );
+}
+
+/**
+ * The members of the file's own SmartArt graphic `block` is one of, and the
+ * one that carries the graphic's Alt Text: the member that states it, else the
+ * first (`split_native_projection_diagram_alt_text`, which writes it on the
+ * graphic frame). Null for any other block. Such a graphic has no `smartArtKind`
+ * marker, so `readSmartArtGroupMembers` does not know it.
+ */
+function preservedDiagramAltText(
+  blocks: readonly PresentationBlock[],
+  block: PresentationBlock | undefined,
+): { members: PresentationBlock[]; carrier: PresentationBlock } | null {
+  if (!block || !isPreservedDiagramMember(block)) return null;
+  const groupId = blockGroupId(block);
+  const members = blocks.filter((candidate) => blockGroupId(candidate) === groupId);
+  if (!members.every(isPreservedDiagramMember)) return null;
+  const stated = members.find((member) => "groupAlt" in member || "groupDecorative" in member);
+  return { members, carrier: stated ?? members[0]! };
 }
 
 /** The graphic frame (`nativeSmartArtView.frameEmu`) every member of one SmartArt graphic of the file names, or null. */
@@ -1259,7 +1279,7 @@ export function slideWithoutBlocks<S extends PresentationObjectSlide>(
   const nextSlide: S = { ...slide, blocks: nextBlocks };
   if (slide.animationSequence?.length) {
     const validIds = new Set(nextBlocks.map((block) => block.id));
-    const pruned = pruneSequence(slide.animationSequence, validIds);
+    const pruned = pruneSequence(sequenceAfterUngroup(slide.animationSequence, slide.blocks, nextBlocks), validIds);
     if (pruned.length > 0) nextSlide.animationSequence = pruned;
     else delete nextSlide.animationSequence;
   }
@@ -1518,8 +1538,9 @@ export function resolvePresentationAltTextPaneTarget(
   }
   const key = (kind: PresentationAltTextPaneTarget["kind"], id: string) =>
     `${kind}:${slide.id}:${id}:${historyNonce}`;
-  const group = readSmartArtGroupMembers(slide.blocks, primary);
-  const carrier = group?.members[0];
+  const fileDiagram = preservedDiagramAltText(slide.blocks, primary);
+  const group = fileDiagram ?? readSmartArtGroupMembers(slide.blocks, primary);
+  const carrier = fileDiagram?.carrier ?? group?.members[0];
   if (group && carrier) {
     const memberIds = new Set(group.members.map((block) => block.id));
     if (selection.blocks.every((block) => memberIds.has(block.id))) {
@@ -1536,9 +1557,12 @@ export function resolvePresentationAltTextPaneTarget(
           description:
             typeof record.groupAlt === "string" ? record.groupAlt : "",
           decorative: record.groupDecorative === true,
-          // Lock fixes the graphic's place, never its Alt Text.
+          // Lock fixes the graphic's place, never its Alt Text. The file's own
+          // diagram states it on its frame, which the save writes, its parts
+          
+          // the member clicked and the diagram was rebuilt from the page).
           readOnly:
-            !isVerifiedAuthoredSmartArtGroup(group.members) && group.members.some(blockClaimsNativeGroup)
+            !fileDiagram && !isVerifiedAuthoredSmartArtGroup(group.members) && group.members.some(blockClaimsNativeGroup)
               ? "preserved"
               : null,
         },
@@ -1565,8 +1589,10 @@ export function resolvePresentationAltTextPaneTarget(
     ? source?.pictureAltTextDisposition === "preserve-only"
     : isChart
       ? source?.chartAltTextDisposition === "preserve-only"
-      : isPresentationCameoBlock(primary) &&
-        source?.cameoAltTextDisposition === "preserve-only";
+      : // A diagram the import could not read is one kept frame: the file's.
+        typeof source?.nativeSmartArtBlocker === "string" ||
+        (isPresentationCameoBlock(primary) &&
+          source?.cameoAltTextDisposition === "preserve-only");
   const kind = isPicture ? "image" : isChart ? "chart" : "shape";
   return {
     status: "target",
@@ -1617,8 +1643,8 @@ export function withPresentationShapeAltText(
 /**
  * A SmartArt graphic's Alt Text, kept on its carrier (first) member alone:
  * `groupAlt`, or `groupDecorative` and no description. Null when the carrier
- * no longer leads a group every member of which can change, or when nothing
- * changes.
+ * no longer leads a group every member of which can change (or the file's own
+ * diagram, whose members stay as they are), or when nothing changes.
  */
 export function withPresentationSmartArtAltText(
   blocks: PresentationBlock[],
@@ -1626,14 +1652,13 @@ export function withPresentationSmartArtAltText(
   description: string,
   decorative: boolean,
 ): PresentationBlock[] | null {
-  const group = readSmartArtGroupMembers(
-    blocks,
-    blocks.find((candidate) => candidate.id === carrierId),
-  );
+  const named = blocks.find((candidate) => candidate.id === carrierId);
+  const fileDiagram = preservedDiagramAltText(blocks, named);
+  const group = fileDiagram ?? readSmartArtGroupMembers(blocks, named);
   if (
     !group ||
-    group.members[0]?.id !== carrierId ||
-    group.members.some((block) => !canEditBlockContent(block))
+    (fileDiagram?.carrier ?? group.members[0])?.id !== carrierId ||
+    (!fileDiagram && group.members.some((block) => !canEditBlockContent(block)))
   ) {
     return null;
   }

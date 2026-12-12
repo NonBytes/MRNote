@@ -174,6 +174,13 @@ import pdfSelectionChromeStyles from "./PdfSelectionChrome.module.css";
 import PdfFormulaVisualEditorDialog from "./PdfFormulaVisualEditorDialog";
 import { registerPdfTextBoxSelectionReader } from "./pdfFormatPreview";
 import { textBoxHitMargins, type TextBoxHitMargin } from "./textBoxHitMargins";
+import { toFullWidth, toHalfWidth, transformCase } from "@mrnote/core/web/lib/presentation-text-case.ts";
+import {
+  PDF_CREATED_BOX_WRITTEN_FACE_OPTION,
+  PDF_NATIVE_FALLBACK_FONT_NAME,
+  pdfCreatedTextBoxFaceNeedsWriter,
+  splitCreatedBoxNativeFormats,
+} from "../../../../lib/pdf/created-box-native-formats";
 
 function pdfFormulaLatexSourceError(latex: string): string | null {
   return formulaLatexValidationError(latex);
@@ -481,6 +488,10 @@ export interface PdfTextBoxFindMatch {
 export interface PdfTextBoxSelection {
   page: number;
   id: string;
+  /** A new box the native line editor takes at its first word
+   * (lib/pdf/created-box-native-formats): it is worked as the page's own
+   * line is -- the same ribbon, the same commands -- from its first press. */
+  nativeLike?: boolean;
   bold: boolean;
   italic: boolean;
   underline: boolean;
@@ -599,7 +610,13 @@ export type PdfTextBoxContextAction =
   | Readonly<{ action: "color"; value: string }>
   | Readonly<{ action: "kind"; value: "text" | "formula" }>
   /** 项目符号 / 编号: each paragraph's markers written at its start (null: off). */
-  | Readonly<{ action: "list"; style: PdfTextListStyle | null }>;
+  | Readonly<{ action: "list"; style: PdfTextListStyle | null }>
+  /** Insert > Symbol: the characters typed over the box's selection (at its
+   * caret), as a key would type them. */
+  | Readonly<{ action: "insert-text"; text: string }>
+  /** Home > Change Case: the selected words (the whole box with none
+   * selected) set in that case or width. */
+  | Readonly<{ action: "change-case"; mode: import("./PdfTextEditingContextRibbon").PdfTextCaseMode }>;
 
 export type PdfTextBoxContextCommand = PdfTextBoxContextCommandTarget &
   PdfTextBoxContextAction;
@@ -867,9 +884,12 @@ function renderFontFamilyStack(
     // (the content append's one face), Latin included: typed in that face,
     // it does not change face when it is written and the native editor
     
-    if (edit.kind !== "formula" && !pdfCreatedTextBoxNeedsTextBoxWriter(edit)) {
+    // (Bold alone is the page text's too: written with its strokes.)
+    if (edit.kind !== "formula" && !pdfCreatedTextBoxNeedsTextBoxWriter({ ...edit, bold: false }) &&
+      !pdfCreatedTextBoxFaceNeedsWriter({ ...edit, text })) {
       void ensurePdfEastAsianFace();
-      return `${EAST_ASIAN_FALLBACK_FAMILY}, ${fontFamilyForPdfText(text, stable)}`;
+      const latin = fontFamilyForPdfText(text, stable);
+      return latin ? `${EAST_ASIAN_FALLBACK_FAMILY}, ${latin}` : EAST_ASIAN_FALLBACK_FAMILY;
     }
     return fontFamilyForPdfText(text, stable);
   }
@@ -5096,6 +5116,17 @@ export default function PdfTextBoxOverlay({
           for (const name of BOX_OWN_CHARACTER_KEYS) {
             if (name in patch && Boolean(patch[name]) !== Boolean(existing?.[name])) boxOwn[name] = patch[name];
           }
+          // So does every other format pressed in a box with no word yet
+          // (Bold, Italic, a size, a colour, a face): the box's own, as the
+          // words it will hold are all typed after it. Held at the caret
+          // instead, the first word came as a run of that format, and a box
+          // with runs is a text box's: a new box with Bold pressed before
+          // typing was not handed to the line editor (declined
+          
+          for (const name of PENDING_TYPING_KEYS) {
+            if (name in patch) boxOwn[name] = patch[name];
+            delete held[name];
+          }
         }
         if (Object.keys(held).length > 0) {
           const prior = pendingTypingFormatsRef.current[key];
@@ -5401,9 +5432,16 @@ export default function PdfTextBoxOverlay({
     const pickedFont = pickedFontFamilyOption(edit) || edit?.officeFamily;
     // Unpicked, the words' own font is read back by its name in the file
     // (MRNoteNotoSansSC, not the generic face it is drawn with here).
+    // A plain new box is written in the bundled Noto Sans SC under that same
+    // name (renderFontFamilyStack): shown so from its first keystroke, as the
+    // page's own line shows it once written -- not "the document's font".
     const sourceFontLabel = pickedFont
       ? null
-      : readableSourceFontName(edit?.sourceFontName ?? box.sourceFontName);
+      : readableSourceFontName(edit?.sourceFontName ?? box.sourceFontName) ??
+        (edit?.created && edit.kind !== "formula" && !pdfCreatedTextBoxNeedsTextBoxWriter({ ...edit, bold: false }) &&
+          !pdfCreatedTextBoxFaceNeedsWriter({ ...edit, text: currentTextForBox(box, edit) })
+          ? PDF_NATIVE_FALLBACK_FONT_NAME
+          : null);
     const selectedFontId = sourceFontLabel ? "" : selectedFontFamilyOptionId(box, edit);
     const selectedFontOption = TEXTBOX_FONT_FAMILY_OPTIONS.find(
       (option) => option.id === selectedFontId,
@@ -5431,6 +5469,9 @@ export default function PdfTextBoxOverlay({
               : (edit?.align ?? "left"),
       alignmentProven: edit?.alignFromSource !== true,
       extendedFormats: !edit?.nativeSource,
+      nativeLike: Boolean(edit?.created) && kind === "text" && !edit?.textPaint && !edit?.nativeSource &&
+        !pdfCreatedTextBoxNeedsTextBoxWriter(
+          splitCreatedBoxNativeFormats({ ...edit, text: currentTextForBox(box, edit) }).plain),
       textScript: edit?.textScript ?? null,
       highlight: Boolean(edit?.highlight),
       distributed: Boolean(edit?.distributed),
@@ -5765,6 +5806,22 @@ export default function PdfTextBoxOverlay({
       singleLine: boolean,
       preserveLineBreaks: boolean,
     ) => {
+      // Ctrl/Cmd+B, I and U run what the ribbon's Bold, Italic and
+      // Underline run, as the page's own lines take them (the line editor's
+      // office shortcuts). In a box they did nothing: pressed in a new box
+      
+      
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+        !event.nativeEvent.isComposing && !event.defaultPrevented) {
+        const shortcut = event.key.toLowerCase();
+        if (shortcut === "b" || shortcut === "i" || shortcut === "u") {
+          event.preventDefault();
+          if (shortcut === "u") emitStyle(box, { underline: !effectiveUnderline(box) });
+          else if (shortcut === "b") emitStyle(box, { bold: toggledCharacterFlag(box, "bold") });
+          else emitStyle(box, { italic: toggledCharacterFlag(box, "italic") });
+          return;
+        }
+      }
       if (!singleLine || event.defaultPrevented) return;
       const platformCommand = event.metaKey || event.ctrlKey;
       // The line-break rule of handleNativeBeforeInput, for a browser that
@@ -5823,7 +5880,7 @@ export default function PdfTextBoxOverlay({
         rememberSelection(box.id, { start: nextOffset, end: nextOffset });
       }
     },
-    [emitText, rememberSelection, stateKeyForId],
+    [effectiveUnderline, emitStyle, emitText, rememberSelection, stateKeyForId, toggledCharacterFlag],
   );
 
   const emitFormulaLatex = useCallback(
@@ -6022,6 +6079,50 @@ export default function PdfTextBoxOverlay({
         if (kind === "formula" || edit?.nativeSource) break;
         emitStyle(box, { align: "left", justify: false, distributed: !edit?.distributed });
         break;
+      case "insert-text":
+      case "change-case": {
+        // Typed over the box's selection, as the page's own lines take Insert
+        // Symbol and Change Case (PdfNativeListTextEditDialog): one step.
+        if (kind === "formula") break;
+        const current = currentTextForBox(box, edit);
+        const node = textBoxRefs.current.get(stateKeyForId(box.id));
+        const remembered = lastSelectionRef.current.get(stateKeyForId(box.id)) ?? null;
+        const selection = (node ? selectionForBox(box.id, node) : null) ?? remembered;
+        let start = Math.max(0, Math.min(current.length, selection?.start ?? current.length));
+        let end = Math.max(start, Math.min(current.length, selection?.end ?? start));
+        let replacement: string;
+        const caretOnly = end <= start;
+        if (contextCommand.action === "insert-text") {
+          if (!contextCommand.text) break;
+          replacement = contextCommand.text;
+        } else {
+          if (end <= start) {
+            start = 0;
+            end = current.length;
+          }
+          const before = current.slice(start, end);
+          const mode = contextCommand.mode;
+          replacement = mode === "halfWidth" ? toHalfWidth(before)
+            : mode === "fullWidth" ? toFullWidth(before)
+            : transformCase(before, mode);
+          if (replacement === before) break;
+        }
+        const next = current.slice(0, start) + replacement + current.slice(end);
+        emitText(box, next, undefined, contextCommand.action === "insert-text" ? "insert" : "other", false);
+        // Where the caret goes back to: after the symbol, around the words
+        // changed. Only remembered -- a pending restore would keep the box's
+        // words from being drawn again with the change.
+        lastSelectionRef.current.set(
+          stateKeyForId(box.id),
+          contextCommand.action === "insert-text"
+            ? { start: start + replacement.length, end: start + replacement.length }
+            : caretOnly
+              // Nothing was selected (the whole box changed): the caret stays.
+              ? { start: selection?.start ?? next.length, end: selection?.start ?? next.length }
+              : { start, end: start + replacement.length },
+        );
+        break;
+      }
       case "list": {
         // The markers are words of the box: typed over its text, one step.
         if (kind === "formula") break;
@@ -6225,6 +6326,12 @@ export default function PdfTextBoxOverlay({
         break;
       case "font-family": {
         if (kind === "formula") break;
+        // The face a new box is written in (its line's own): no family of
+        // the box's.
+        if (contextCommand.optionId === PDF_CREATED_BOX_WRITTEN_FACE_OPTION) {
+          emitStyle(box, { fontFamily: undefined, sourceFontName: undefined, officeFamily: undefined });
+          break;
+        }
         const option = TEXTBOX_FONT_FAMILY_OPTIONS.find(
           (candidate) => candidate.id === contextCommand.optionId,
         );
@@ -6335,6 +6442,7 @@ export default function PdfTextBoxOverlay({
     pageWidth,
     rectOf,
     selectedId,
+    selectionForBox,
     stateKeyForId,
     t,
     toggledCharacterFlag,

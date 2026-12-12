@@ -211,3 +211,26 @@ function keptRestoreEvidence(collection: unknown, originTransactionId: string): 
     item && typeof item === "object" && (item as { id?: unknown }).id === originTransactionId);
   return matches.length === 1 ? matches[0] : null;
 }
+
+// The names newer editors read from this module, which the frozen engine
+// predates: the Undo or Redo of a step published as its bytes is planned from
+// the head's own prefix, as the editors planned it with the frozen engine; a
+// revision the head holds no more is not looked for anywhere else (null).
+
+import { sha256PdfBytes as sha256OfRestoreHead } from "./transaction-error";
+
+/** How a step published as its bytes is restored on `headBytes`: from the head's prefix, or null. */
+export async function readPdfNativeObjectRestoreRoute(input: Readonly<{
+  headBytes: Uint8Array;
+  originTransactionId: string;
+  afterLength: number;
+  afterSha256: string;
+  resourceId: string;
+  journals: readonly unknown[];
+}>): Promise<Readonly<{ kind: "prefix"; prefixSha256: string }> |
+  Readonly<{ kind: "evidence"; evidence: PdfNativeRevisionRestoreEvidence }> | null> {
+  const { headBytes, afterLength } = input;
+  if (!Number.isSafeInteger(afterLength) || afterLength <= 0 || headBytes.length < afterLength) return null;
+  const prefixSha256 = await sha256OfRestoreHead(headBytes.length === afterLength ? headBytes : headBytes.subarray(0, afterLength));
+  return prefixSha256 === input.afterSha256 ? Object.freeze({ kind: "prefix", prefixSha256 }) : null;
+}

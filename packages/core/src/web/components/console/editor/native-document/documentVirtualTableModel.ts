@@ -248,6 +248,16 @@ function checkedBudgetAdd(left: number, right: number): number | null {
     : null;
 }
 
+/** `window.__docsSparseEstimateUnsetKeysOff = true`: an unset key fails the
+ * estimate closed again, as before bl67. */
+function estimateUnsetKeysOff(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as unknown as { __docsSparseEstimateUnsetKeysOff?: unknown })
+      .__docsSparseEstimateUnsetKeysOff === true
+  );
+}
+
 function estimateJsonScalarTreeBytes(value: unknown, depth = 0): number | null {
   if (depth > 40) return null;
   if (value === null || typeof value === "boolean") return 32;
@@ -262,7 +272,8 @@ function estimateJsonScalarTreeBytes(value: unknown, depth = 0): number | null {
   if (Array.isArray(value)) {
     let estimate = DOCUMENT_VIRTUAL_TABLE_NATIVE_XML_JSON_CONTAINER_BYTES;
     for (const item of value) {
-      const itemBytes = estimateJsonScalarTreeBytes(item, depth + 1);
+      // Serialized, an array's unset item is null.
+      const itemBytes = estimateJsonScalarTreeBytes(item === undefined ? null : item, depth + 1);
       if (itemBytes === null) return null;
       const next = checkedBudgetAdd(estimate, itemBytes);
       if (next === null) return null;
@@ -273,6 +284,11 @@ function estimateJsonScalarTreeBytes(value: unknown, depth = 0): number | null {
   if (!isRecord(value)) return null;
   let estimate = DOCUMENT_VIRTUAL_TABLE_NATIVE_XML_JSON_CONTAINER_BYTES;
   for (const [key, item] of Object.entries(value)) {
+    // The estimate is of the JSON the page is stored as: a key left unset
+    // is not written. An attribute whose default is unset (documentDates
+    // since 8f8d99898ed) made every sparse table's page read as one that
+    // cannot be serialized, and Insert Table refused every large table (bl67).
+    if (item === undefined && !estimateUnsetKeysOff()) continue;
     const keyBytes = estimateJsonScalarTreeBytes(key, depth + 1);
     const itemBytes = estimateJsonScalarTreeBytes(item, depth + 1);
     if (keyBytes === null || itemBytes === null) return null;

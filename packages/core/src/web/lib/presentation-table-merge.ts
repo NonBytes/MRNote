@@ -342,18 +342,6 @@ export function mergeCells(rows: Grid, selection: MergeSelection): Grid {
  * Returns the rows UNCHANGED when the position is out of range, is not a merged
  * (spanning) anchor, or the table is inconsistent.
  */
-/** A cell that looks like `source` but holds no text of its own. */
-function splitAppearanceOf(source: MergeableCell): MergeableCell {
-  const cell: MergeableCell = { ...source, text: "" };
-  delete cell.rowspan;
-  delete cell.colspan;
-  delete cell.runs;
-  delete cell.paragraphs;
-  delete cell.href;
-  delete cell.hyperlink;
-  return cell;
-}
-
 export function splitCell(rows: Grid, row: number, col: number): Grid {
   const grid = buildOccupancyGrid(rows);
   if (!grid) return rows;
@@ -425,10 +413,14 @@ export function splitCell(rows: Grid, row: number, col: number): Grid {
       startCol,
       dr,
     );
-    // The new cells wear the anchor's appearance (shading, borders, text
-    // style), as PowerPoint's Split Cells leaves them; only its text and its
-    // text model stay with the anchor (PPT-B405).
-    const empties: MergeableCell[] = insertCols.map(() => splitAppearanceOf(anchorCell));
+    // The new cells wear the anchor's appearance (shading, borders, margins)
+    // and are typed as its last paragraph's end mark, as PowerPoint's Split
+    
+    // yellow Georgia ending on a plain 14 pt bold mark gave plain 14 pt bold);
+    // its text, its text model and its file receipts stay with the anchor
+    
+    // anchor's words in `nativeText`).
+    const empties: MergeableCell[] = insertCols.map(() => cellFormattingOf(anchorCell));
     result[targetRow] = [
       ...result[targetRow].slice(0, arrayIndex),
       ...empties,
@@ -532,18 +524,10 @@ export function splitCellInto(
   delete targetBase.colspan;
   for (let rowOffset = 0; rowOffset < splitRows; rowOffset += 1) {
     for (let columnOffset = 0; columnOffset < splitColumns; columnOffset += 1) {
-      const child: MergeableCell = {
-        ...targetBase,
-        text: rowOffset === 0 && columnOffset === 0 ? targetBase.text : "",
-      };
-      if (rowOffset !== 0 || columnOffset !== 0) {
-        // New native cells inherit appearance, not another cell's text model or
-        // relationship payload.
-        delete child.runs;
-        delete child.paragraphs;
-        delete child.href;
-        delete child.hyperlink;
-      }
+      // New native cells inherit appearance and the target's last end mark (as
+      // in `splitCell`), not another cell's text model or relationship payload.
+      const child: MergeableCell =
+        rowOffset === 0 && columnOffset === 0 ? { ...targetBase } : cellFormattingOf(targetBase);
       placements.push({
         row: row + rowOffset,
         col: col + columnOffset,
@@ -876,6 +860,8 @@ const CELL_KEYS_NOT_COPIED = new Set([
   "colspan",
   "rowspan",
   "textLayout",
+  "href",
+  "hyperlink",
   "id",
   "source",
 ]);

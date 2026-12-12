@@ -112,6 +112,13 @@ export function effectiveAutofitMode(block: unknown): AutofitMode {
   return receipt?.mode === "shape" ? "resize-shape" : "none";
 }
 
+/** Whether the file states an autofit for the box (`a:spAutoFit` or `a:normAutofit`, its receipt): Do not Autofit on
+ * it is said (`autofit: "none"`), or an edit that takes the receipt off leaves nothing that says it was chosen. */
+export function nativeAutofitStated(block: unknown): boolean {
+  const source = block && typeof block === "object" ? (block as { source?: unknown }).source : undefined;
+  return !!source && typeof source === "object" && !!(source as { nativeAutofitReceipt?: unknown }).nativeAutofitReceipt;
+}
+
 /** Whether a frame's file box resizes to its words (`a:spAutoFit`). */
 export function nativeAutofitResizesShape(block: unknown): boolean {
   if (!block || typeof block !== "object") return false;
@@ -614,4 +621,16 @@ export function applyAutofitScale(
     return Math.round(points * pxPerPoint * 100) / 100;
   }
   return Math.round(size * s * 100) / 100;
+}
+
+
+
+
+
+
+
+
+export function textBoxIsOfTheFile(block: unknown): boolean {
+  const source = (block as { source?: { shapeId?: unknown } } | null | undefined)?.source;
+  return typeof source?.shapeId === "string" && source.shapeId !== "";
 }

@@ -754,6 +754,11 @@ export function resetImagePicture(
 ): PresentationImageBlock {
   const next = { ...block } as Record<string, unknown>;
   for (const key of IMAGE_EFFECT_KEYS) delete next[key];
+  // The border's compound line and corner join go with the border: left
+  // behind, a picture with no border stated a mitred one, and the save that
+  
+  delete next.borderCompound;
+  delete next.borderJoin;
   delete next.pictureStylePreset;
   // Glow, Reflection, Soft Edges, Bevel and 3-D Rotation are formatting
   // changes too: Reset Picture discards them with the rest (they stayed).

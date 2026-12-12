@@ -48,5 +48,35 @@
 // at least 7 days, together with MRAI_DOCX_DOCUMENT_DATES=1 on the API and a
 // frozen list taken from the first protocol 4 build -- from then a new
 // document attribute needs no switch and no minimum.
-export const WEB_CLIENT_PROTOCOL = 4;
-export const WEB_MIN_CLIENT_PROTOCOL = 3;
+
+// picture standing in a list item's line -- types beside it, formats a range
+// holding it, toggles a list on its line, drags it within or into a list line
+// (documentShapeExtension's list filter and objectMove's drop no longer refuse
+// it; window.__docsListItemInlineShapesOff restores the refusal). A page of
+// protocol 4 and below refuses such an edit without a word. Nothing an older
+// page sends changes, so the minimum stays as it is: a page whose structure
+// holds one comes only from reading generation 579, which the API reads only
+
+
+// WEB_MIN_CLIENT_PROTOCOL to 5 in the same release.
+
+// build 2641fe6cfd4f): every page still allowed open carries a document
+// attribute it does not know, so none is held back any more
+// (ROOM_STATED_DOCUMENT_ATTRS is empty; the frozen list is 7631cbe3d29's).
+// Protocol 5's own minimum waits for its seven days (above).
+
+// `listDefinition` (bulletListExtension, document-canonical-null-attributes;
+
+
+// attribute on bulletList, and a page opened from one before the first
+// release holding 64f290d2b97 is still let in by minimum 4 (or 5): its
+// y-prosemirror binding and its saves drop a node attribute it does not
+// know -- protocol 4 keeps only unknown document attributes -- so a list it
+// edits loses its definition and every later save reads the list as changed.
+// Nothing an older page sends changes while reading 572 is off (the API
+// states no bullet list definition then), so the minimum stays as it is. To
+
+
+// WEB_MIN_CLIENT_PROTOCOL to 6 in the same release.
+export const WEB_CLIENT_PROTOCOL = 6;
+export const WEB_MIN_CLIENT_PROTOCOL = 4;

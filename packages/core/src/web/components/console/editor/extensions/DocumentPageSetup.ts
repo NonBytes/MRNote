@@ -5565,6 +5565,19 @@ function differentFirstPageCopiesDefault(): boolean {
   );
 }
 
+/**
+ * `window.__docsPageNumberBlankSlotNumberOnlyOff = true`: a page number for a
+ * blank first-page (or even-page) header is measured against the clone of
+ * the default story again, as before bl67 (the write then changed nothing).
+ */
+function pageNumberBlankSlotNumberOnlyOff(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as unknown as { __docsPageNumberBlankSlotNumberOnlyOff?: unknown })
+      .__docsPageNumberBlankSlotNumberOnlyOff === true
+  );
+}
+
 const DocumentPageSetup = Document.extend<{ waitForSourceFontPlan: boolean }>({
   addOptions() { return { waitForSourceFontPlan: false }; },
   
@@ -7524,7 +7537,20 @@ const DocumentPageSetup = Document.extend<{ waitForSourceFontPlan: boolean }>({
             !graph.stories.some((story) => story.storyId === targetRef.storyId) &&
             preparedGraph?.stories.find((story) => story.storyId === targetRef.storyId)
               ?.content.mode === "editable";
-          const currentBlocks = bornFresh
+          // A first-page (or even-page) header the section neither has nor
+          // inherits is blank (Different First Page leaves it so, e125c110f97):
+          // the number put there is the whole story, as Word's Page Numbers
+          // with "Show number on first page" puts the PAGE field into that
+          // blank header. The clone that gives the slot its part starts from
+          // the default story, which already holds the number written a step
+          // before: measured against that clone the write changed nothing and
+          // the first page went unnumbered, in silence (bl67).
+          const bornBlank =
+            alignment !== null &&
+            variant !== "default" &&
+            !effectiveRef &&
+            !pageNumberBlankSlotNumberOnlyOff();
+          const currentBlocks = bornFresh || bornBlank
             ? []
             : preparedGraph && targetRef
               ? editableBlocksForNativeStory(preparedGraph, targetRef.storyId)

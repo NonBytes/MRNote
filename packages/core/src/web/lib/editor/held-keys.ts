@@ -47,6 +47,27 @@ const EDITABLE_SELECTOR = "[contenteditable]:not([contenteditable='false'])";
 /** A field of a window's own, whose keys are its own. */
 const OWN_FIELD_SELECTOR = `input, textarea, select, ${EDITABLE_SELECTOR}, [role='dialog']`;
 
+
+
+
+
+
+
+const CONTROL_SELECTOR = [
+  "button", "a[href]", "[role='button']", "[role='menu']", "[role='menuitem']", "[role='menuitemcheckbox']",
+  "[role='menuitemradio']", "[role='tab']", "[role='combobox']", "[role='listbox']", "[role='option']",
+].join(", ");
+type ControlKeysSwitch = Window & { __docsHeldKeysSkipControlsOff?: unknown };
+
+/** Whether a key aimed at `target` works a control of the window's own (see
+ * CONTROL_SELECTOR) rather than the document. On by default;
+ * `window.__docsHeldKeysSkipControlsOff = true` holds them for the page again. */
+export function keyWorksAControl(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (typeof window !== "undefined" && (window as ControlKeysSwitch).__docsHeldKeysSkipControlsOff) return false;
+  return target.closest(CONTROL_SELECTOR) !== null;
+}
+
 /**
  * The window hold (a document window opening: a file double-clicked, an import's
  * window, a page's window before its editor exists). It starts as soon as the window
@@ -302,6 +323,7 @@ export function holdKeysWhileWindowOpens(windowId: string, options: { untilTaken
     const target = event.target;
     // A field of the window's own (a title, a find box, a text box) keeps its keys.
     if (target instanceof Element && target !== capture && target !== doc.body && target.closest(OWN_FIELD_SELECTOR)) return null;
+    if (target !== capture && keyWorksAControl(target)) return null;
     return host;
   };
   let captureRetries = 0;
@@ -500,11 +522,96 @@ export function windowHoldsKeysFor(element: Element): boolean {
 
 /** Stops holding for the window around `element` and gives what was held. */
 export function takeHeldKeysForWindow(element: Element): HeldKey[] {
+  return takeHeldKeysAndKeyboardForWindow(element).keys;
+}
+
+/** Where the keyboard stood when a window's hold ended: on the hold's own
+ * capture field, or on the page (nothing focused). */
+export type HeldKeyboardFrom = "capture" | "body";
+
+/** Whether the keyboard goes to the document after any window's hold (true:
+ * every document window that held its keys while it opened, as Word puts the
+ * insertion point in a document it opens), or only after an import's own hold
+ * (`untilTaken`; set false to limit it to that road). */
+const KEYBOARD_AFTER_ANY_HOLD = true;
+type KeyboardAfterHoldSwitch = Window & { __docsFocusAfterHoldOff?: unknown };
+
+
+
+
+
+
+
+
+
+
+
+
+export function takeHeldKeysAndKeyboardForWindow(element: Element): { keys: HeldKey[]; keyboard: HeldKeyboardFrom | null } {
   const windowId = element.closest<HTMLElement>(".wm-window[data-window-id]")?.dataset.windowId;
-  if (!held || !windowId || held.windowId !== windowId) return [];
+  if (!held || !windowId || held.windowId !== windowId) return { keys: [], keyboard: null };
   const { keys } = held;
+  const active = element.ownerDocument.activeElement;
+  const from: HeldKeyboardFrom | null = !active || active === element.ownerDocument.body ? "body"
+    : active.hasAttribute(CAPTURE_ATTR) ? "capture" : null;
+  const keyboard = KEYBOARD_AFTER_ANY_HOLD || held.untilTaken ? from : null;
   held.stop();
-  return keys;
+  return { keys, keyboard };
+}
+
+// Windows another member opened (a shared instance the room put on this desk),
+// as the window's own content says while it is mounted.
+const anotherMembersWindows = new Map<string, () => boolean>();
+
+/**
+ * Says, for as long as window `windowId` shows its content, whether it is
+ * another member's window that came to this desk by itself (a shared instance
+ * the room opened here: nobody at this desk asked for it). Such a window never
+ * takes the keyboard when its hold ends: the reader did not open it, and a
+ * focus there would move their insertion point into somebody else's document
+ * unasked. Returns the undo.
+ */
+export function tellWhetherWindowIsAnotherMembers(windowId: string, isAnothers: () => boolean): () => void {
+  anotherMembersWindows.set(windowId, isAnothers);
+  return () => {
+    if (anotherMembersWindows.get(windowId) === isAnothers) anotherMembersWindows.delete(windowId);
+  };
+}
+
+/**
+ * Whether the document's surface `dom` may take the keyboard now, its window's
+ * hold having ended with the keyboard its own: never from anything the reader
+ * put the focus on (a title, a find box, a dialog, another window -- only the
+ * page's body, or nothing, gives it up), only in the window in front, and not
+ * under a finger (a focus there raises the on-screen keyboard over a document
+ * that was only opened), and never in another member's window that came to this
+ * desk by itself (`tellWhetherWindowIsAnotherMembers`), and never while the
+ * reader has words selected outside the document (on text nothing focuses the
+ * active element is the body, and a focus here would drop that selection).
+ * The focus goes from the
+ * body or the hold's own field (aria-hidden, out of the tab order) straight to
+ * the editor's surface: one move, nothing in between for a screen reader to
+ * announce. `window.__docsFocusAfterHoldOff = true` turns it off.
+ */
+export function documentTakesKeyboardAfterHold(dom: Element): boolean {
+  if (typeof window === "undefined") return false;
+  if ((window as KeyboardAfterHoldSwitch).__docsFocusAfterHoldOff) return false;
+  if (window.matchMedia?.("(pointer: coarse)").matches) return false;
+  const frame = dom.closest(".wm-window");
+  if (!frame || !frame.classList.contains("wm-window--focused")) return false;
+  const windowId = (frame as HTMLElement).dataset?.windowId;
+  if (windowId && anotherMembersWindows.get(windowId)?.()) return false;
+  const active = dom.ownerDocument.activeElement;
+  if (active && active !== dom.ownerDocument.body && !active.hasAttribute(CAPTURE_ATTR)) return false;
+  // Words selected outside the document (a chat reply, a preview: nothing
+  // there takes the focus, so it is on the body): the view's focus would
+  // clear the reader's selection.
+  const selection = dom.ownerDocument.getSelection?.() ?? null;
+  if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+    const at = selection.getRangeAt(0).commonAncestorContainer;
+    if (!dom.contains(at)) return false;
+  }
+  return true;
 }
 
 /** `takeHeldKeysForWindow`, its characters only (older callers). */
@@ -546,6 +653,7 @@ function keyIsTheDocuments(target: EventTarget | null, host: Element): boolean {
   if (target === target.ownerDocument.body || target === target.ownerDocument.documentElement) return true;
   if (!host.contains(target)) return false;
   if (target.closest("input, textarea, select, [role='dialog']")) return false;
+  if (keyWorksAControl(target)) return false;
   // Another editable surface in the window (a comment, a field) keeps its keys;
   // the document's own editor (.ProseMirror) is the one being handed over.
   const editable = target.closest<HTMLElement>(EDITABLE_SELECTOR);

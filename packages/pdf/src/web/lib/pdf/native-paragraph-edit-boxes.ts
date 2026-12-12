@@ -19,6 +19,15 @@ const PARAGRAPH_GAP_FACTOR = 0.4;
 // common pair there is, and one a reader makes by enlarging a heading. At
 
 const HEADING_FONT_RATIO = 1.15;
+// Two rows set this far apart in size are two blocks whatever their length,
+// as WPS and Acrobat read them: a title of 36 letters at 20 pt over its 11 pt
+// byline is no heading by length (lineLooksLikeHeading), and the gap rule
+// measures it by the title's size, so the two opened as one paragraph and
+// typing on after the title wrapped it onto the byline's row (heat-engines,
+
+// apart from it; a part set larger on a row reaches into the row above and
+// is kept (the exception below).
+const DISTINCT_BLOCK_FONT_RATIO = 1.3;
 const PDFJS_SPLIT_SPACE_TOLERANCE = 0.05;
 const PDFJS_SPLIT_SPACE_MAX_EM = 1.5;
 // pdf.js reads a gap between two glyphs of at least this many ems as a space
@@ -2009,6 +2018,25 @@ function canAppendLine(
   if (
     previous.bodyFontSize / line.bodyFontSize >= HEADING_FONT_RATIO &&
     lineLooksLikeHeading(previous)
+  ) {
+    return false;
+  }
+  if (
+    Math.max(previous.bodyFontSize, line.bodyFontSize) / Math.min(previous.bodyFontSize, line.bodyFontSize) >=
+      DISTINCT_BLOCK_FONT_RATIO &&
+    !(lineBody.blockStart < previousBody.blockEnd)
+  ) {
+    return false;
+  }
+  // A short lone row set in a face and a size of its own over the row under
+  // it is its heading ("Abstract" in 11 pt bold over a 10 pt regular body):
+  // no font of the one is the other's. Read as the paragraph's first row, a
+  // click on it opened the whole abstract.
+  if (
+    paragraph.lines.length === 1 &&
+    lineLooksLikeHeading(previous) &&
+    Math.abs(previous.bodyFontSize - line.bodyFontSize) >= fontSize * 0.05 &&
+    !previous.items.some((item) => line.items.some((other) => other.evidence.fontName === item.evidence.fontName))
   ) {
     return false;
   }

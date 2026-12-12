@@ -42,6 +42,7 @@ import {
   type PresentationLabelledBlock,
 } from "./presentation-smartart-text";
 import { normalizeRuns, runsFromText, withChangedLevelKeysOwn, type RunStyle, type TextRun } from "./presentation-runs";
+import { isPresentationConnectorShapeKind, normalizeShapeKind } from "./presentation-shapes";
 import { presentationTextRunsInRange } from "./presentation-text-clipboard";
 import {
   officeChartElementText,
@@ -171,6 +172,18 @@ export function presentationHomeObjectTargets(
       // A node box of a SmartArt graphic carries no words; its label does.
       if (readSmartArtBlockMarker(block)?.role === "node" && block.type === "shape") continue;
       if (readSmartArtBlockMarker(block)?.role === "connector") continue;
+      // Nor does a line or connector: the file writes one as `p:cxnSp`, which
+      // has no text body, and PowerPoint greys the text commands on it. An
+      // alignment left on one was lost from the file and refused the save
+      
+      // `p:sp` line with a text body) keeps them formattable.
+      if (
+        block.type === "shape" &&
+        isPresentationConnectorShapeKind(normalizeShapeKind(block.shape)) &&
+        !(typeof block.text === "string" && block.text.length > 0)
+      ) {
+        continue;
+      }
       text.push(block as PresentationLabelledBlock);
     } else if (block.type === "chart") {
       charts.push(block as PresentationChartBlock);

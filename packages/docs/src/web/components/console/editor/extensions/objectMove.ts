@@ -81,7 +81,7 @@ import {
   isInlineDrawingNode,
   isShapeNode,
 } from "@mrnote/core/web/components/console/editor/native-document/documentObjectNodes.ts";
-import { documentShapeBoundaryOutsideList } from "@mrnote/core/web/components/console/editor/native-document/documentShapeInsertion.ts";
+import { documentShapeBoundaryOutsideList, listItemInlineShapesAccepted } from "@mrnote/core/web/components/console/editor/native-document/documentShapeInsertion.ts";
 import { isImeCompositionActive } from "@mrnote/core/web/components/console/editor/native-document/imeCompositionGuard.ts";
 import { isSuggestingActive } from "@mrnote/core/web/components/console/editor/native-document/trackChangesExtension.ts";
 import { clipToVisibleEditor } from "@mrnote/core/web/components/console/editor/native-document/visibleEditorClip.ts";
@@ -316,8 +316,12 @@ function textTarget(
     return null;
   }
   const inlineType = inlineTypeOf(view, source);
+  // A shape dropped on a list line stands in it as on any line since web
+  // protocol 5 (`listItemInlineShapesAccepted`); before, it went to a line of
+  // its own outside the list.
   const shapeInList =
     isShapeNode(source.node) &&
+    !listItemInlineShapesAccepted() &&
     documentShapeBoundaryOutsideList($pos, "before") !== null;
   if (
     inlineType &&

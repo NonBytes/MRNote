@@ -26,6 +26,7 @@ export default function ImportRepairDialog({
   pageId,
   repairs,
   title,
+  headline = null,
   body,
   closeLabel,
   actionLabel,
@@ -34,6 +35,8 @@ export default function ImportRepairDialog({
   pageId: string;
   repairs: readonly ImportRepair[];
   title: string;
+  /** What was repaired, in one sentence (`importRepairHeadlineIn`): read first, the list below it. */
+  headline?: string | null;
   body: string;
   closeLabel: string;
   actionLabel: (action: ImportRepairAction) => string;
@@ -68,6 +71,9 @@ export default function ImportRepairDialog({
       controlId={controlId}
       body={
         <>
+          {headline ? (
+            <p data-testid={`${controlId}-headline`} style={{ marginBottom: 8, fontWeight: 600 }}>{headline}</p>
+          ) : null}
           <p style={{ marginBottom: 8 }}>{body}</p>
           <ul data-testid={controlId} style={{ margin: 0, paddingInlineStart: 20, maxHeight: 240, overflow: "auto" }}>
             {repairs.map((repair, index) => (

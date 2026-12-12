@@ -24,15 +24,20 @@ export interface ReviewAllResolved {
   readonly source: string;
 }
 
-type ReviewAllSwitch = typeof globalThis & { __docsReviewAllResolvedOn?: unknown };
+type ReviewAllSwitch = typeof globalThis & { __docsReviewAllResolvedOn?: unknown; __docsReviewAllResolvedOff?: unknown };
 
 const SOURCE_IDENTITY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const SOURCES = new WeakMap<Editor, () => string | null | undefined>();
 
-/** Whether the whole-document commands state their decision (default: no). */
+
+
+
+
 export function reviewAllResolvedWritesOn(): boolean {
-  if ((globalThis as ReviewAllSwitch).__docsReviewAllResolvedOn === true) return true;
-  return typeof process !== "undefined" && process.env?.MRAI_DOCS_REVIEW_ALL_RESOLVED === "1";
+  const flags = globalThis as ReviewAllSwitch;
+  if (flags.__docsReviewAllResolvedOff === true) return false;
+  if (flags.__docsReviewAllResolvedOn === true) return true;
+  return !(typeof process !== "undefined" && process.env?.MRAI_DOCS_REVIEW_ALL_RESOLVED === "0");
 }
 
 /**

@@ -46,7 +46,7 @@ import {
 } from "./what-if-table-definition";
 import { protectRelativeNameRefs } from "./name-relative-refs";
 import { MAX_GRID_COLUMNS, MAX_GRID_ROWS, MAX_GRID_ROW_SIZE_OVERRIDES } from "./grid-sizing";
-import { expandLineStyleRuns, MAX_COLUMN_LINE_STYLES, MAX_LINE_STYLES_PER_AXIS, type LineStyleMap } from "./line-styles";
+import { expandLineStyleRuns, isLineFormatBlankAt, MAX_COLUMN_LINE_STYLES, MAX_LINE_STYLES_PER_AXIS, type LineStyleMap } from "./line-styles";
 import { spreadsheetObjectOffsetsLayoutRelative } from "./layout-relative-anchor";
 import {
   anchorBoxTurned,
@@ -68,6 +68,9 @@ import {
 // The worksheet address space (Excel's 1,048,576 x 16,384): an insert may grow
 // a sheet up to here and never past it.
 const MAX_ROWS = MAX_GRID_ROWS;
+
+// override each, within the page's cap on them.
+const DELETED_ROWS_TAKE_LAST_HEIGHT_MAX = 10_000;
 const MAX_COLS = MAX_GRID_COLUMNS;
 
 /**
@@ -108,7 +111,7 @@ export function cellHoldsSheetEndContent(cell: StructuralCell): boolean {
 function lastStoredLine(
   cells: Record<string, StructuralCell>,
   axis: StructuralAxis,
-  held: (cell: StructuralCell) => boolean = () => true,
+  held: (cell: StructuralCell, key: string) => boolean = () => true,
 ): number {
   let last = -1;
   for (const [key, cell] of Object.entries(cells)) {
@@ -117,7 +120,7 @@ function lastStoredLine(
     const line = Number(
       axis === "row" ? key.slice(0, separator) : key.slice(separator + 1),
     );
-    if (Number.isInteger(line) && line > last && cell && held(cell)) last = line;
+    if (Number.isInteger(line) && line > last && cell && held(cell, key)) last = line;
   }
   return last;
 }
@@ -129,8 +132,23 @@ function lastStoredLine(
 
 
 
+
 function lastLineHeldAtSheetEnd(sheet: StructuralSheet, axis: StructuralAxis): number {
-  let last = lastStoredLine(sheet.cells, axis, cellHoldsSheetEndContent);
+  // A blank that wears only its row's or column's format is that line format,
+  // opened onto the grid (materializeLineStyles), and runs off with it: the
+  // last rows of R579-X33 carry a row format alone (<row s="5"
+  // customFormat="1"/>, no cells) and Excel takes a row inserted at row 20,
+  
+  // `window.__xlsxSheetEndLineBlanksHoldOff` counts them again.
+  const lineBlanksHold =
+    (globalThis as { __xlsxSheetEndLineBlanksHoldOff?: unknown }).__xlsxSheetEndLineBlanksHoldOff === true;
+  let last = lastStoredLine(
+    sheet.cells,
+    axis,
+    lineBlanksHold
+      ? cellHoldsSheetEndContent
+      : (cell, key) => cellHoldsSheetEndContent(cell) && !isLineFormatBlankAt(sheet, key, cell),
+  );
   for (const merge of sheet.merges ?? []) {
     const far = axis === "row" ? merge.row + merge.rowSpan - 1 : merge.col + merge.colSpan - 1;
     if (Number.isInteger(far) && far > last) last = far;
@@ -304,6 +322,61 @@ export function arrayPartEditRefused(
       rect.r1 <= block.r1 && rect.r2 >= block.r2 && rect.c1 <= block.c1 && rect.c2 >= block.c2;
     return intersects && !covers;
   });
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export function arrayPartWrittenBetween(before: unknown, after: unknown): boolean {
+  type Cell = { value?: unknown; formula?: unknown; arrayRef?: unknown } | undefined;
+  const wasCells = before as Record<string, Cell> | undefined;
+  const cells = after as Record<string, Cell> | undefined;
+  if (!cells || !wasCells || cells === wasCells) return false;
+  const said = (cell: Cell): string =>
+    `${typeof cell?.formula === "string" ? cell.formula : ""}\u0000${cell?.value === undefined || cell?.value === null ? "" : String(cell.value)}`;
+  const blocks = arrayFormulaBlocks({ cells: wasCells } as never).filter((block) => {
+    if (block.r1 === block.r2 && block.c1 === block.c2) return false;
+    const ref = wasCells[block.anchor]?.arrayRef;
+    return typeof ref === "string" && cells[block.anchor]?.arrayRef === ref;
+  });
+  if (blocks.length === 0) return false;
+  const given = (key: string): boolean => {
+    const cell = cells[key];
+    const earlierCell = wasCells[key];
+    if (cell === earlierCell || !cell) return false;
+    const now = said(cell);
+    return now !== "\u0000" && now !== said(earlierCell);
+  };
+  const wide = blocks.filter((block) => (block.r2 - block.r1 + 1) * (block.c2 - block.c1 + 1) > 4096);
+  for (const block of blocks) {
+    if (wide.includes(block)) continue;
+    for (let row = block.r1; row <= block.r2; row += 1) {
+      for (let col = block.c1; col <= block.c2; col += 1) {
+        const key = `${row}:${col}`;
+        if (key !== block.anchor && given(key)) return true;
+      }
+    }
+  }
+  if (wide.length === 0) return false;
+  for (const key of Object.keys(cells)) {
+    const split = key.indexOf(":");
+    const row = Number(key.slice(0, split));
+    const col = Number(key.slice(split + 1));
+    for (const block of wide) {
+      if (row >= block.r1 && row <= block.r2 && col >= block.c1 && col <= block.c2 && key !== block.anchor && given(key)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -3122,6 +3195,52 @@ function remapOverlays<T extends StructuralSheet>(
   }
   if (sheet.rowHeights)
     patch.rowHeights = remapIndexKeyedMap(sheet.rowHeights, axis === "row", at, delta);
+  // The rows a delete brings in at the grid's end are the grid's last row
+  // again: Excel gives them its height (Windows Excel 16, xlsx-rounds XC-253:
+  // the rows that came in under a shown last row were shown). Dropped, the
+  // file's 64 pt row 1,048,576 of a zeroHeight sheet moved up one and the row
+  
+  // `window.__xlsxDeletedRowsTakeLastRowHeightOff` leaves them unsized.
+  // Only on a sheet whose rows are hidden by default: on any other the rows
+  // come in at the sheet's default height, whatever the last row's (Windows
+  
+  // 12.75 pt under a default of 11.25, row 64 deleted, moved up one and row
+  // 1,048,576 came in with no record; it was written 12.75 pt).
+  // `window.__xlsxDeletedRowsTakeLastRowHeightAnySheetOld` sizes them on
+  // every sheet, as before.
+  const lastRowHeight = sheet.rowHeights?.[MAX_ROWS - 1] ?? sheet.rowHeights?.[String(MAX_ROWS - 1)];
+  if (
+    axis === "row" &&
+    delta < 0 &&
+    typeof lastRowHeight === "number" &&
+    ((sheet as { rowsHiddenByDefault?: unknown }).rowsHiddenByDefault === true ||
+      (globalThis as { __xlsxDeletedRowsTakeLastRowHeightAnySheetOld?: unknown }).__xlsxDeletedRowsTakeLastRowHeightAnySheetOld === true) &&
+    -delta <= DELETED_ROWS_TAKE_LAST_HEIGHT_MAX &&
+    (globalThis as { __xlsxDeletedRowsTakeLastRowHeightOff?: unknown }).__xlsxDeletedRowsTakeLastRowHeightOff !== true
+  ) {
+    const heights: Record<string, number> = { ...(patch.rowHeights ?? {}) };
+    for (let row = Math.max(0, MAX_ROWS + delta); row < MAX_ROWS; row += 1) heights[String(row)] = lastRowHeight;
+    patch.rowHeights = heights;
+    // The file's own points go with them, as with the row it moved up: from
+    // the pixels alone the 64 pt row came in written 63.75 pt (R580-X07 E6).
+    const metrics = sheet.nativeGrid?.rowMetrics;
+    const lastRowMetric = metrics?.rows?.[String(MAX_ROWS - 1)];
+    const movedGrid = patch.nativeGrid ?? sheet.nativeGrid;
+    if (lastRowMetric && metrics && movedGrid) {
+      const rows = { ...(movedGrid.rowMetrics?.rows ?? {}) };
+      for (let row = Math.max(0, MAX_ROWS + delta); row < MAX_ROWS; row += 1) rows[String(row)] = { ...lastRowMetric };
+      patch.nativeGrid = { ...movedGrid, rowMetrics: { ...metrics, ...movedGrid.rowMetrics, rows } };
+    }
+  }
+  
+  // brings hidden rows in. `window.__xlsxDeletedRowsShownLikeLastRowOff`
+  // leaves them as before (this and the rows shown past the end below).
+  const deletedRowsLikeLastRow =
+    axis === "row" &&
+    delta < 0 &&
+    -delta <= DELETED_ROWS_TAKE_LAST_HEIGHT_MAX &&
+    (globalThis as { __xlsxDeletedRowsShownLikeLastRowOff?: unknown }).__xlsxDeletedRowsShownLikeLastRowOff !== true;
+  const lastRowHiddenByHand = (sheet.manuallyHiddenRows ?? []).includes(MAX_ROWS - 1);
   // The rows a file marks thickTop / thickBot (officeRowThickMarkExtras) move
   // with their rows too; an inserted row carries none.
   const thickMarks = (sheet as { rowThickEdges?: unknown }).rowThickEdges;
@@ -3271,6 +3390,12 @@ function remapOverlays<T extends StructuralSheet>(
       at,
       delta,
     );
+  // The rows a delete brings in under a last row hidden by hand (above).
+  if (deletedRowsLikeLastRow && lastRowHiddenByHand) {
+    const hidden = new Set(patch.manuallyHiddenRows ?? []);
+    for (let row = Math.max(0, MAX_ROWS + delta); row < MAX_ROWS; row += 1) hidden.add(row);
+    patch.manuallyHiddenRows = [...hidden].sort((left, right) => left - right);
+  }
   if (sheet.manuallyHiddenCols)
     patch.manuallyHiddenCols = remapHiddenIndices(
       sheet.manuallyHiddenCols,
@@ -3292,10 +3417,20 @@ function remapOverlays<T extends StructuralSheet>(
   // zeroHeight) shows them likewise (probe: rows 2-3 deleted from a run to
   // 1,048,576, rows 1,048,575-1,048,576 came in shown). An insert keeps the
   // run hidden to the end there too.
+  // A sheet hidden by default (zeroHeight) whose extent runs to the grid's end
+  // shows its last row, and so the rows a delete brings in under it: Excel
+  
+  // fell past the shrunken extent and were written hidden).
+  const lastRowShownInExtent =
+    deletedRowsLikeLastRow &&
+    (sheet as { rowsHiddenByDefault?: unknown }).rowsHiddenByDefault === true &&
+    sheet.rowCount >= MAX_ROWS &&
+    !lastRowHiddenByHand;
   if (
     axis === "row" &&
     ((sheet.rowsShownPastEnd && sheet.rowsShownPastEnd.length > 0) ||
-      (sheet.rowsHiddenByFileRun === true && delta < 0))
+      (sheet.rowsHiddenByFileRun === true && delta < 0) ||
+      lastRowShownInExtent)
   ) {
     const moved = (remapHiddenIndices(sheet.rowsShownPastEnd ?? [], true, at, delta) ?? []).filter((row) => row < MAX_ROWS);
     for (let row = Math.max(0, MAX_ROWS + delta); delta < 0 && row < MAX_ROWS; row += 1) moved.push(row);

@@ -2936,7 +2936,22 @@ textarea[data-pdf-native-text-format-preview="true"] + [data-office-inactive-sel
 .pdf-viewer[data-pdf-content-edit-mode="active"]
   .pdf-viewer__page:not(:has([data-pdf-native-text-inline-editing="true"]))
   .pdf-viewer__annotation-stack:has(> .pdf-viewer__text-box-layer--holding, .pdf-viewer__painted-text-box-target) {
+  z-index: auto;
+  isolation: auto;
+}
+
+.pdf-viewer[data-pdf-content-edit-mode="active"]
+  .pdf-viewer__page:not(:has([data-pdf-native-text-inline-editing="true"]))
+  .pdf-viewer__annotation-stack:has(> .pdf-viewer__text-box-layer--holding, .pdf-viewer__painted-text-box-target)
+  > .pdf-viewer__text-box-layer {
   z-index: 8;
+}
+
+.pdf-viewer[data-pdf-content-edit-mode="active"]
+  .pdf-viewer__page:not(:has([data-pdf-native-text-inline-editing="true"]))
+  .pdf-viewer__annotation-stack:has(> .pdf-viewer__text-box-layer--holding, .pdf-viewer__painted-text-box-target)
+  > :is(.pdf-viewer__annotation-hits, .pdf-viewer__chart-layer, .pdf-viewer__table-layer) {
+  z-index: 6;
 }
 
 /* 表格: the page's tables made in MRAI (PdfTableLayer). The page's revision
@@ -2969,6 +2984,8 @@ textarea[data-pdf-native-text-format-preview="true"] + [data-office-inactive-sel
 
 .pdf-viewer__table-cover {
   background: #ffffff;
+   
+  box-shadow: 0 0 0 2px #ffffff;
   pointer-events: none;
 }
 
@@ -3005,6 +3022,15 @@ textarea[data-pdf-native-text-format-preview="true"] + [data-office-inactive-sel
 
 .pdf-viewer__chart--painted {
   opacity: 0;
+}
+
+/* The selected chart's or SmartArt's frame (PdfAnnotationFrame): it spans
+   the page so its percent geometry is the page's; only its frame and grips
+   take the pointer. */
+.pdf-viewer__chart-frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 .pdf-viewer__chart-picture {
@@ -3092,6 +3118,59 @@ textarea[data-pdf-native-text-format-preview="true"] + [data-office-inactive-sel
   width: 10px;
   height: 10px;
   cursor: nwse-resize;
+}
+
+ 
+.pdf-viewer .pdf-viewer__annotation-hit :is(path, g):focus,
+.pdf-viewer .pdf-viewer__annotation-hit :is(path, g):focus-visible {
+  outline: none;
+}
+
+.pdf-viewer__ink-selection {
+  fill: none;
+  stroke: #686868;
+  stroke-width: 1px;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+path[data-testid="pdf-ink-stroke"][data-selected="true"] + .pdf-viewer__ink-selection,
+.pdf-viewer__annotation-hit--ink path:focus-visible + .pdf-viewer__ink-selection {
+  visibility: visible;
+}
+
+ 
+.pdf-viewer .pdf-viewer__page button.pdf-viewer__table-grip.pdf-viewer__table-grip,
+.pdf-viewer .pdf-viewer__page button.pdf-viewer__table-size.pdf-viewer__table-size {
+  min-height: 0;
+  border: 1px solid rgba(37, 99, 235, 0.9);
+  border-radius: 2px;
+  background-color: #ffffff;
+  box-shadow: none;
+  transition: none;
+}
+
+.pdf-viewer .pdf-viewer__page button.pdf-viewer__table-grip.pdf-viewer__table-grip {
+  background-image:
+    linear-gradient(rgba(37, 99, 235, 0.9), rgba(37, 99, 235, 0.9)),
+    linear-gradient(rgba(37, 99, 235, 0.9), rgba(37, 99, 235, 0.9));
+  background-size: 8px 1px, 1px 8px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.pdf-viewer .pdf-viewer__page button.pdf-viewer__signature.pdf-viewer__signature {
+  min-height: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  gap: 0;
+}
+
+.pdf-viewer .pdf-viewer__page button.pdf-viewer__redaction-delete,
+.pdf-viewer .pdf-viewer__page button[data-testid="pdf-detect-candidate"] {
+  min-height: 0;
 }
 
 .pdf-viewer__text-box-layer--placing,

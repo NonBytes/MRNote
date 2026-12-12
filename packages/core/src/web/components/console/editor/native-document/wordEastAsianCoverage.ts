@@ -76,6 +76,16 @@ export function wordMarkerFallbackFace(family: string, text: string): string | n
   return null;
 }
 
+/**
+ * The face Word draws a Han character in behind `family`, whichever character
+ * the face lacks (Microsoft YaHei behind ＭＳ 明朝 and ＭＳ ゴシック, SimSun
+ * behind Yu Mincho); null for a face not recorded here. What paints such a
+ * character follows from it (`fontFamilyWithCjkRenderFallback`).
+ */
+export function wordEastAsianFallbackFace(family: string): string | null {
+  return byName.get(family.trim().replace(/^["']|["']$/g, "").toLowerCase())?.fallback ?? null;
+}
+
 export function wordEastAsianMissingGlyphFace(family: string, codePoint: number): string | null {
   const face = byName.get(family.trim().replace(/^["']|["']$/g, "").toLowerCase());
   if (!face) return null;

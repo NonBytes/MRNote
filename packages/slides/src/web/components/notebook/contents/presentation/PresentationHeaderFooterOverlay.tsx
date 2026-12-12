@@ -435,7 +435,7 @@ function officeFooterBoxes(slide: SlideModel, theme: DeckTheme | null | undefine
     if (!HEADER_FOOTER_FIELD_KINDS.includes(kind)) continue;
     const [left, top, right, bottom] = frame.ins ?? [91_440, 45_720, 91_440, 45_720];
     const color = presentationOfficeFrameTextColor(frame, variant);
-    const face = frame.majorFace ? office.fonts.major.latin : office.fonts.minor.latin;
+    const face = frame.majorFace ? variant.fonts.major.latin : variant.fonts.minor.latin;
     const runStyle: RunStyle = {
       ...(face ? { fontFamily: face } : {}),
       ...(frame.b !== undefined ? { bold: frame.b } : {}),

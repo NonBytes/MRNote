@@ -41,8 +41,18 @@ import type {
   ParagraphAlign,
   ParagraphBullet,
 } from "./presentation-paragraphs";
+import type { PresentationBlock } from "../components/console/editor/native-document/documentCommands";
 import type { OfficeShapeShadow } from "./office-shape-paint";
+import { normalizeOfficePictureEffects, type OfficePictureEffects } from "./office-picture-effects";
 import { officeTextPaintFlatFill } from "./office-text-paint";
+import { presentationShapeEffects } from "./presentation-shape-effects";
+import {
+  presentationBlockThemeColorBindings,
+  type PresentationThemeColorBindings,
+} from "./presentation-theme-color-binding";
+import { isPresentationConnectorShapeKind } from "./presentation-shapes";
+import type { OfficeText3dValues } from "./office-text-3d";
+import { presentationBlockText3d } from "./presentation-run-text-paint";
 import type { PresentationLevelStyle } from "./presentation-level-styles";
 import { PRESENTATION_LEVEL_STYLE_KEYS, type PresentationLevelStyleKey } from "./presentation-runs";
 
@@ -108,6 +118,8 @@ export interface FormatPainterParagraphStylePatch {
 export interface FormatPainterSnapshot {
   /** Absent/`object` keeps the established whole-object painter semantics. */
   scope?: "object" | "text-selection";
+  /** The theme colours a shape's fill and outline are (PowerPoint's painter copies them as the theme's). */
+  shapeThemeColors?: PresentationThemeColorBindings;
   /** Shape visual style: fill / gradient / outline / shadow. */
   shape?: {
     fill?: string;
@@ -121,6 +133,10 @@ export interface FormatPainterSnapshot {
     shapeShadow?: OfficeShapeShadow;
     /** The effects preset; "none" when the source shape has none. */
     effect?: ShapeEffectPreset | "none";
+    /** Office's combinable effects, where the source states those. */
+    shapeEffects?: OfficePictureEffects;
+    /** The rest of its fill and line (`captureShapeLook`). */
+    look?: Record<string, unknown>;
   };
   /** Image visual style: shadow / border / corner radius. */
   image?: {
@@ -147,6 +163,12 @@ export interface FormatPainterSnapshot {
   /** Paragraph-local formatting, absent for partial text selections. */
   paragraph?: FormatPainterParagraphStylePatch;
   /**
+   * The source's Line Spacing and Spacing Before / After, a whole-object paint
+   * only: PowerPoint writes them on every paragraph of the target (truth
+   * c64painter P4: a title's Before 0 over a content placeholder's 20%).
+   */
+  spacing?: FormatPainterSpacing;
+  /**
    * The source's text frame (`a:bodyPr`), a whole-object paint only: Format
    * Painter replaces the target's whole frame with the source's (truth
    * c62bodypr / c62bodypr2: anchor, wrap, margins, direction, columns,
@@ -156,18 +178,67 @@ export interface FormatPainterSnapshot {
   body?: FormatPainterBodySnapshot;
 }
 
+/** Home > Line Spacing and Spacing Before / After, as a block's style states them. */
+export interface FormatPainterSpacing {
+  lineSpacing?: number;
+  /** Line Spacing > Exactly, in points, in place of a multiple: a row's, never a box's. */
+  lineSpacingPoints?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+}
+
+/** Keys of {@link FormatPainterSpacing}. */
+export const FORMAT_PAINTER_SPACING_KEYS = ["lineSpacing", "spaceBefore", "spaceAfter"] as const;
+
+/**
+ * The spacing the block's first paragraph draws, where the page says it: the
+ * paragraph's own, its box's, or -- a placeholder that states none -- its
+ * layout's (`source.layoutStyle`, its first level's first: readings row 1202).
+ */
+function captureSpacing(block: PaintableBlock): FormatPainterSpacing | undefined {
+  if (!hasTextFrame(block)) return undefined;
+  const object = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const rows = (block as { paragraphs?: unknown }).paragraphs;
+  const layout = object(object((block as { source?: unknown }).source).layoutStyle);
+  const stated = [
+    object(Array.isArray(rows) ? rows[0] : undefined),
+    object(block.style),
+    block as Record<string, unknown>,
+    object(layout.levelOne),
+    layout,
+  ];
+  const spacing: FormatPainterSpacing = {};
+  // The first row's Line Spacing > Exactly is the source's line spacing, over
+  // a multiple its box or layout says.
+  const exact = object(Array.isArray(rows) ? rows[0] : undefined).lineSpacingPoints;
+  const exactly = typeof exact === "number" && Number.isFinite(exact) && exact > 0 ? exact : undefined;
+  if (exactly !== undefined) spacing.lineSpacingPoints = exactly;
+  for (const key of FORMAT_PAINTER_SPACING_KEYS) {
+    if (key === "lineSpacing" && exactly !== undefined) continue;
+    const value = stated.map((from) => from[key]).find((item) => item !== undefined && item !== null);
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) spacing[key] = value;
+  }
+  return Object.keys(spacing).length > 0 ? spacing : undefined;
+}
+
 /**
  * A text frame's settings as the page states them, block-level and on its
  * style, and which imported shape they came from (`from`, its slide and shape
  * ids): the save then copies that shape's whole `a:bodyPr` -- with what the
  * page does not model, its rotation, column gap and order, overflow -- when
  * the original still holds it as `block` / `style` say (readings row 829,
- * `source.paintedBodyFrom`).
+ * `source.paintedBodyFrom`). `madeHere`: a source with no shape in the file
+ * yet, whose frame says nothing of the place its words draw in -- a text box's
+ * at the top, a drawn shape's in the middle.
  */
 export interface FormatPainterBodySnapshot {
   block: Record<string, unknown>;
   style: Record<string, unknown>;
   from?: { slideId: string; shapeId: string };
+  madeHere?: "text" | "shape";
+  /** The 3-D its words stand in (`a:scene3d` / `a:sp3d`, the body's own children). */
+  text3d?: Partial<OfficeText3dValues>;
 }
 
 /** A text frame's block-level fields (`a:bodyPr`): margins, autofit, columns, WordArt Transform, keep text flat. */
@@ -212,10 +283,12 @@ function captureBody(block: PaintableBlock): FormatPainterBodySnapshot | undefin
     source && typeof source.slideId === "string" && typeof source.shapeId === "string"
       ? { slideId: source.slideId, shapeId: source.shapeId }
       : undefined;
+  const text3d = presentationBlockText3d(block as unknown as PresentationBlock);
   return {
     block: pick(record, FORMAT_PAINTER_BODY_BLOCK_KEYS),
     style: pick(style, FORMAT_PAINTER_BODY_STYLE_KEYS),
-    ...(from ? { from } : {}),
+    ...(from ? { from } : { madeHere: block.type === "text" ? ("text" as const) : ("shape" as const) }),
+    ...(text3d ? { text3d } : {}),
   };
 }
 
@@ -229,6 +302,38 @@ const SHAPE_STYLE_KEYS = [
   "strokeStyle",
   "shadow",
 ] as const;
+
+/**
+ * The rest of a shape's fill and of its line, which PowerPoint's painter
+ * copies whole (truth c70painter3d 5, 8, 9, 10: every stop of a gradient and
+ * its transparency, a pattern, a picture, a line's dash, cap, compound, join
+ * and transparency) and takes off the target where the source has none (6).
+ * Only the colours were carried: a three-stop gradient was painted as two.
+ */
+export const SHAPE_FILL_LOOK_KEYS = ["fillTo", "gradientAngle", "fillTransparency", "fillGradient", "fillPattern", "fillImage"] as const;
+const SHAPE_LINE_LOOK_KEYS = [
+  "strokeTo", "strokeGradient", "strokeGradientAngle", "outlineTransparency", "outlineDash", "outlineCap", "outlineCompound",
+  "outlineJoin", "outlineMiterLimit", "strokeAlign",
+] as const;
+
+/** {@link FormatPainterSnapshot.shape}'s `look`: the parts the source states; undefined for none. A line has no fill to give. */
+function captureShapeLook(source: Record<string, unknown>): Record<string, unknown> | undefined {
+  const line = typeof source.shape === "string" && isPresentationConnectorShapeKind(source.shape);
+  const stated = [...(line ? [] : SHAPE_FILL_LOOK_KEYS), ...SHAPE_LINE_LOOK_KEYS].filter(
+    // Its two-colour form is the snapshot's own (`SHAPE_STYLE_KEYS`, each value checked there).
+    (key) => key !== "fillTo" && key !== "gradientAngle" && source[key] !== undefined && source[key] !== null,
+  );
+  return stated.length ? Object.fromEntries(stated.map((key) => [key, structuredClone(source[key])])) : undefined;
+}
+
+/** Every part of the fill, and of the line, that the source paints over, none yet: what it does not state leaves the target. */
+function shapeLookCleared(shape: NonNullable<FormatPainterSnapshot["shape"]>): Record<string, undefined> {
+  const gives = (keys: readonly string[]) => keys.some((key) => shape.look?.[key] !== undefined);
+  return Object.fromEntries([
+    ...(shape.fill !== undefined || gives(SHAPE_FILL_LOOK_KEYS) ? SHAPE_FILL_LOOK_KEYS : []),
+    ...(shape.stroke !== undefined || gives(SHAPE_LINE_LOOK_KEYS) ? SHAPE_LINE_LOOK_KEYS : []),
+  ].map((key) => [key, undefined]));
+}
 
 /** Keys of {@link FormatPainterSnapshot.image}. */
 // The picture border is its colour, width AND dash (PPT-B211).
@@ -657,7 +762,10 @@ export function captureFormatSnapshot(
   if (shape) snapshot.shape = shape as FormatPainterSnapshot["shape"];
   if (
     block.type === "shape" &&
-    (shape || (block as Record<string, unknown>).shapeShadow || (block as Record<string, unknown>).effect)
+    (shape ||
+      (block as Record<string, unknown>).shapeShadow ||
+      (block as Record<string, unknown>).effect ||
+      (block as Record<string, unknown>).shapeEffects)
   ) {
     // A shape's effects are copied whether or not it has any, as PowerPoint's
     // painter copies them: a shape with no shadow paints the target's shadow
@@ -666,6 +774,8 @@ export function captureFormatSnapshot(
     const source = block as Record<string, unknown>;
     const shapeShadow = source.shapeShadow;
     const effect = source.effect;
+    const shapeEffects = normalizeOfficePictureEffects(source.shapeEffects);
+    const look = captureShapeLook(source);
     snapshot.shape = {
       ...snapshot.shape,
       shadow: source.shadow === true,
@@ -673,7 +783,11 @@ export function captureFormatSnapshot(
         ? { shapeShadow: JSON.parse(JSON.stringify(shapeShadow)) as OfficeShapeShadow }
         : {}),
       effect: typeof effect === "string" ? (effect as ShapeEffectPreset) : "none",
+      ...(shapeEffects ? { shapeEffects } : {}),
+      ...(look ? { look } : {}),
     };
+    const themeColors = presentationBlockThemeColorBindings(block as PresentationBlock);
+    if (themeColors) snapshot.shapeThemeColors = structuredClone(themeColors);
   }
 
   const image = pickStyle(block as Record<string, unknown>, IMAGE_STYLE_KEYS);
@@ -716,6 +830,9 @@ export function captureFormatSnapshot(
   const runStyle = captureRunStyle(block);
   if (runStyle) snapshot.runStyle = runStyle;
 
+  const spacing = captureSpacing(block);
+  if (spacing) snapshot.spacing = spacing;
+
   const body = captureBody(block);
   if (body) snapshot.body = body;
 
@@ -743,6 +860,8 @@ export function captureFormatSnapshot(
  * than a crash).
  */
 export interface FormatPaintPlan {
+  /** The theme colours behind ``shapePatch``'s fill and outline. */
+  shapeThemeColors?: PresentationThemeColorBindings;
   /** Shape-style patch for `updateShapeBlock` (only when target is a shape). */
   shapePatch?: {
     fill?: string;
@@ -755,6 +874,8 @@ export interface FormatPaintPlan {
     shapeShadow?: OfficeShapeShadow;
     /** Undefined clears the target's effects preset. */
     effect?: ShapeEffectPreset;
+    /** The source's whole effects, where either shape states Office's combinable ones (undefined: none). */
+    shapeEffects?: OfficePictureEffects;
   };
   /** Image-style patch (only when target is an image). */
   imagePatch?: {
@@ -782,6 +903,8 @@ export interface FormatPaintPlan {
    * taking one off. The block's `source.nativeLevelStyles[0]` takes it.
    */
   levelOnePatch?: { [K in PresentationLevelStyleKey | "themeFontRole"]?: PresentationLevelStyle[K] | null };
+  /** The source's spacing on the box, every paragraph's own given up (whole-object paints only). */
+  spacingPatch?: FormatPainterSpacing;
   /** The source's whole text frame, onto a text box's or a shape's (whole-object paints only). */
   bodyPatch?: FormatPainterBodySnapshot;
 }
@@ -817,13 +940,28 @@ export function planFormatPaint(
   const kind = paintableKind(target);
 
   if (kind === "shape" && snapshot.shape) {
-    const { effect, shapeShadow, ...rest } = snapshot.shape;
+    if (snapshot.shapeThemeColors) plan.shapeThemeColors = snapshot.shapeThemeColors;
+    const { effect, shapeShadow, shapeEffects, look, ...rest } = snapshot.shape;
     plan.shapePatch = {
+      ...shapeLookCleared(snapshot.shape),
       ...rest,
+      ...(look ? structuredClone(look) : {}),
       ...(shapeShadow ? { shapeShadow: JSON.parse(JSON.stringify(shapeShadow)) as OfficeShapeShadow } : {}),
       // Stated, so the target's own preset is cleared by a source without one.
       ...(effect !== undefined ? { effect: effect === "none" ? undefined : effect } : {}),
     };
+    if (effect !== undefined && (shapeEffects || normalizeOfficePictureEffects((target as Record<string, unknown>).shapeEffects))) {
+      // A shape that states Office's combinable effects draws and saves from
+      // them alone: the source's older fields painted beside them reached
+      // neither the slide nor the file, and its own combinable ones were not
+      // painted at all. Either way the target wears the source's effects.
+      Object.assign(plan.shapePatch, {
+        shapeEffects: presentationShapeEffects(snapshot.shape as Parameters<typeof presentationShapeEffects>[0]),
+        shadow: undefined,
+        shapeShadow: undefined,
+        effect: undefined,
+      });
+    }
   } else if (kind === "image" && snapshot.image) {
     plan.imagePatch = cloneRecord(snapshot.image);
   } else if (kind === "table" && snapshot.table) {
@@ -888,6 +1026,11 @@ export function planFormatPaint(
       };
       if (inherited.length > 0) plan.levelOnePatch = level;
     }
+  }
+  // Line Spacing and Spacing Before / After, onto every paragraph of a target
+  // that has words (truth c64painter P4).
+  if (snapshot.spacing && snapshot.scope !== "text-selection" && hasTextFrame(target) && target.text !== "") {
+    plan.spacingPatch = cloneRecord(snapshot.spacing);
   }
   // The whole text frame (`a:bodyPr`), a whole-object paint onto a text box
   // or a shape that has one: PowerPoint replaces the target's frame with the
@@ -975,6 +1118,7 @@ export function isEmptyPlan(plan: FormatPaintPlan): boolean {
     !plan.textPatch &&
     !plan.runStylePatch &&
     !plan.paragraphPatch &&
+    !plan.spacingPatch &&
     !plan.bodyPatch
   );
 }

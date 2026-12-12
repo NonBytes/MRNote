@@ -42,6 +42,7 @@ import type { DataTable } from "@mrnote/core/web/lib/spreadsheet/data-table.ts";
 import {
   normalizeRules as normalizeValidationRules,
   planRulesForValidationFill,
+  withUntouchedRulesAsStored,
   type ValidationRule,
 } from "@mrnote/core/web/lib/spreadsheet/data-validation.ts";
 import { resolveCellChartScalar, spreadsheetCellIsFormula } from "@mrnote/core/web/lib/spreadsheet/display-cache.ts";
@@ -623,7 +624,14 @@ export function autoFilledSheet<
     else delete filledSheet.conditionalFormats;
   }
   if (validationPlan?.changed) {
-    if (validationPlan.rules.length > 0) filledSheet.validations = validationPlan.rules;
+    // Untouched rules and the pieces of a cut one as the sheet stored them
+    
+    if (validationPlan.rules.length > 0) {
+      filledSheet.validations =
+        (globalThis as { __sheetValidationPlanAsStoredOff?: boolean }).__sheetValidationPlanAsStoredOff === true
+          ? validationPlan.rules
+          : (withUntouchedRulesAsStored(sheet.validations, validationPlan.rules) as ValidationRule[]);
+    }
     else delete filledSheet.validations;
   }
   if (whatIfTablesLeft) {

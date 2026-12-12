@@ -55,7 +55,11 @@ export type PageExportFormat =
   // Template and PowerPoint Show.
   | "ppt"
   | "potx"
-  | "ppsx";
+  | "ppsx"
+  // OpenDocument Drawing: the deck's OpenDocument Presentation restated as a
+  // drawing (each slide a drawing page), which is what an .odg opened as a
+  // deck is saved back as.
+  | "odg";
 
 /**
  * A PDF the editor could not print, drawn the older server way instead
@@ -86,6 +90,55 @@ let exportWaitIds = 0;
 function sayExportWait(detail: ExportWaitsForUploadDetail): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent<ExportWaitsForUploadDetail>(EXPORT_WAITS_FOR_UPLOAD_EVENT, { detail }));
+}
+
+
+
+
+
+
+
+
+
+
+
+
+export const PDF_PRINT_RETRY_EVENT = "mrai:pdf-print-retry";
+export interface PdfPrintRetryDetail {
+  readonly pageId: string;
+  /** This retry's number (1-based) and how many are made at most. */
+  readonly attempt: number;
+  readonly attempts: number;
+  readonly waitSeconds: number;
+}
+const PDF_PRINT_UNAVAILABLE_CODES = new Set([
+  "document_pdf_unavailable",
+  "document_pdf_markup_unavailable",
+  "document_pdf_fillable_unavailable",
+]);
+const PDF_PRINT_RETRIES = 2;
+const PDF_PRINT_RETRY_MS = 15_000;
+const PDF_PRINT_RETRY_GROWTH = 3;
+
+/** A PDF the server could not print right now and asks to be asked again for (its 503 refusal). */
+export function isPdfPrintUnavailableError(error: unknown): boolean {
+  return isApiRequestError(error) && PDF_PRINT_UNAVAILABLE_CODES.has(error.code ?? "");
+}
+
+function pdfPrintAutoRetryOff(): boolean {
+  return typeof window !== "undefined" &&
+    (window as Window & { __pdfPrintAutoRetryOff?: boolean }).__pdfPrintAutoRetryOff === true;
+}
+
+function pdfPrintRetryMs(error: unknown, retry: number): number {
+  const seconds = isApiRequestError(error) ? Number(error.details?.retry_after) : NaN;
+  const base = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 60) * 1000 : PDF_PRINT_RETRY_MS;
+  return base * PDF_PRINT_RETRY_GROWTH ** retry;
+}
+
+function sayPdfPrintRetry(detail: PdfPrintRetryDetail): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<PdfPrintRetryDetail>(PDF_PRINT_RETRY_EVENT, { detail }));
 }
 
 export interface PdfLayoutFallbackDetail {
@@ -266,6 +319,7 @@ const EXPORT_LOSS_CONFIRMATION_CODE: Partial<
   ppt: PPTX_EXPORT_LOSS_CONFIRMATION_REQUIRED_CODE,
   potx: PPTX_EXPORT_LOSS_CONFIRMATION_REQUIRED_CODE,
   ppsx: PPTX_EXPORT_LOSS_CONFIRMATION_REQUIRED_CODE,
+  odg: PPTX_EXPORT_LOSS_CONFIRMATION_REQUIRED_CODE,
 };
 
 const MAX_EXPORT_LOSS_CODES = 40;
@@ -411,6 +465,7 @@ const FORMAT_EXTENSION: Record<PageExportFormat, string> = {
   ppt: "ppt",
   potx: "potx",
   ppsx: "ppsx",
+  odg: "odg",
 };
 
 const MAX_DOWNLOAD_FILENAME_LENGTH = 255;
@@ -569,6 +624,14 @@ function hasSpreadsheetPdfViewReceipt(header: string | null): boolean {
  * with a job (it must stay under the edge's response timeout). */
 const PAGE_EXPORT_JOB_WAIT_SECONDS = 20;
 const PAGE_EXPORT_JOB_POLL_MS = [1000, 2000, 3000, 5000];
+/** Each collect asks the server to hold it until the job ends, this long at
+ * most (``wait``; the server waits on its event loop, never past 25 s): the
+ * file comes the moment it is written instead of at the next poll (1-5 s
+ * later). A collect answered "still running" sooner than
+ * ``PAGE_EXPORT_JOB_HELD_MIN_MS`` was not held (an older server, a refusal
+ * asked again): the next waits ``PAGE_EXPORT_JOB_POLL_MS`` as before. */
+const PAGE_EXPORT_JOB_HOLD_SECONDS = 20;
+const PAGE_EXPORT_JOB_HELD_MIN_MS = 1000;
 /** Transient answers while collecting a job (the edge or a restarting
  * process): asked again, never reported as the export failing. */
 const PAGE_EXPORT_JOB_TRANSIENT_STATUSES = new Set([0, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
@@ -667,9 +730,8 @@ async function collectPageExportJob(
   if (!ticket) throw new Error("The export job ticket is invalid.");
   // A caller that can take a download link has a large finished file handed
   // to it as one (the server no longer reads it back into memory to proxy it).
-  const pollUrl = acceptLink
-    ? `${ticket.poll_url}${ticket.poll_url.includes("?") ? "&" : "?"}delivery=link`
-    : ticket.poll_url;
+  const query = [...(acceptLink ? ["delivery=link"] : []), `wait=${PAGE_EXPORT_JOB_HOLD_SECONDS}`].join("&");
+  const pollUrl = `${ticket.poll_url}${ticket.poll_url.includes("?") ? "&" : "?"}${query}`;
   const transfer = beginTransfer({
     direction: "download",
     name: ticket.filename || "export",
@@ -680,12 +742,16 @@ async function collectPageExportJob(
   let attempt = 0;
   let transient = 0;
   let notFound = 0;
+  // The first collect is held by the server: asked at once.
+  let held = true;
   try {
     for (;;) {
-      await waitForPoll(PAGE_EXPORT_JOB_POLL_MS[Math.min(attempt, PAGE_EXPORT_JOB_POLL_MS.length - 1)], signal);
+      if (!held) await waitForPoll(PAGE_EXPORT_JOB_POLL_MS[Math.min(attempt, PAGE_EXPORT_JOB_POLL_MS.length - 1)], signal);
       attempt += 1;
+      held = false;
       transfer.preparing((Date.now() - started) / 1000);
       let response: Response;
+      const asked = Date.now();
       try {
         response = await apiFetchRaw(pollUrl, { method: "GET", ...(signal ? { signal } : {}) });
       } catch (error) {
@@ -696,6 +762,8 @@ async function collectPageExportJob(
           code !== "page_export_interrupted" &&
           code !== PAGE_EXPORT_PACKAGE_STILL_WRITING &&
           code !== PAGE_EXPORT_PACKAGE_WRITER_UNAVAILABLE &&
+          // the job's own answer: asking the same job again only repeats it (the export is asked anew instead)
+          !PDF_PRINT_UNAVAILABLE_CODES.has(code ?? "") &&
           PAGE_EXPORT_JOB_TRANSIENT_STATUSES.has(status) &&
           transient < PAGE_EXPORT_JOB_MAX_TRANSIENT
         ) {
@@ -711,6 +779,7 @@ async function collectPageExportJob(
       transient = 0;
       notFound = 0;
       if (response.status !== 202) return response;
+      held = Date.now() - asked >= PAGE_EXPORT_JOB_HELD_MIN_MS;
     }
   } finally {
     transfer.end();
@@ -898,6 +967,7 @@ async function requestPageExport(
   let response: Response;
   // While the deck's file is still going up: the wait, cancellable.
   let uploadWait: { readonly id: number; readonly controller: AbortController; readonly since: number } | null = null;
+  let printRetries = 0;
   try {
     for (let retries = 0; ; retries += 1) {
       try {
@@ -934,6 +1004,18 @@ async function requestPageExport(
             if (newer === null) throw error;
             ({ path, init: requestInit } = await pinnedAgain(request, newer, delivery));
           }
+          continue;
+        }
+        // A PDF the server could not print this time (PDF_PRINT_RETRY_EVENT): asked again after a wait, twice.
+        if (
+          isPdfPrintUnavailableError(error) && printRetries < PDF_PRINT_RETRIES &&
+          !request.signal?.aborted && !pdfPrintAutoRetryOff()
+        ) {
+          const waitMs = pdfPrintRetryMs(error, printRetries);
+          printRetries += 1;
+          sayPdfPrintRetry({ pageId, attempt: printRetries, attempts: PDF_PRINT_RETRIES, waitSeconds: Math.round(waitMs / 1000) });
+          await waitForPoll(waitMs, request.signal);
+          retries -= 1;
           continue;
         }
         const retryMs = packageStillWritingRetryMs(error);

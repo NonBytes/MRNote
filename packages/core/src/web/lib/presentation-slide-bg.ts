@@ -795,8 +795,14 @@ export function applySlideBackgroundToAll<
   // whose package the hide cannot be written on (an imported slide without
   // its receipt) keeps its own.
   const hide = source.hideBackgroundGraphics === true;
-  return slides.map((slide) => {
+  return slides.map((slide, index) => {
     const next = { ...slide } as Record<string, unknown>;
+    // The fill is each other slide's own now: one of its own colour map no
+    // longer follows its layout's background (readings row 1214).
+    const own = next.source as Record<string, unknown> | null | undefined;
+    if (index !== sourceIndex && own && typeof own === "object" && own.slideBackgroundFollowsOwnMap === true) {
+      next.source = { ...own, slideBackgroundFollowsOwnMap: false };
+    }
     for (const field of SLIDE_BG_FIELDS) {
       if (present.has(field)) {
         next[field] = deepClone(present.get(field));

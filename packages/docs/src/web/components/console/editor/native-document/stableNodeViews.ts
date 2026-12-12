@@ -24,6 +24,8 @@
  * types are rebuilt when the surface mounts.
  */
 import { Extension, type Editor } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import type { EditorView, MarkViewConstructor, NodeViewConstructor } from "@tiptap/pm/view";
 
 type Constructors<T> = Record<string, T>;
@@ -144,3 +146,61 @@ export const StableNodeViews = Extension.create({
     installStableNodeViews(this.editor);
   },
 });
+
+
+
+
+function docAttrsRebuildOn(view: EditorView): boolean {
+  return (view.dom.ownerDocument.defaultView as (Window & { __docsDocAttrsRebuildOn?: boolean }) | null)?.__docsDocAttrsRebuildOn === true;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function dispatchDocumentAttrsKeepingView(view: EditorView, tr: Transaction): void {
+  const before = view.state.doc;
+  const docView = (view as unknown as { docView?: { node?: ProseMirrorNode } | null }).docView;
+  const attrsOnly = tr.docChanged && tr.before === before && tr.doc.type === before.type && tr.doc.content === before.content;
+  if (docAttrsRebuildOn(view) || !attrsOnly || !docView || docView.node !== before) {
+    view.dispatch(tr);
+    return;
+  }
+  docView.node = tr.doc;
+  try {
+    view.dispatch(tr);
+  } finally {
+    // Not taken and the view not updated (a dispatch that dropped it): the
+    // view holds the document it held. (A transaction a filter refuses goes
+    // through the view's update with the state as it was, and ProseMirror
+    // builds the document again from it, as it did before.)
+    const now = (view as unknown as { docView?: { node?: ProseMirrorNode } | null }).docView;
+    if (now === docView && docView.node === tr.doc && view.state.doc === before) docView.node = before;
+  }
+}

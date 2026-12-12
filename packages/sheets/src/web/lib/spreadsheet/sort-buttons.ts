@@ -880,9 +880,8 @@ function areaLinksStayInPlace(before: CellMap, after: CellMap, r1: number, r2: n
 
 
 function ownLinksUnderHeldAreas(areas: unknown, after: CellMap, r1: number, r2: number, c1: number, c2: number): void {
-  if (!Array.isArray(areas) || areas.length === 0) return;
   const over: { r1: number; c1: number; r2: number; c2: number; rank: number | undefined }[] = [];
-  for (const area of areas as ({ range?: { r1?: unknown; c1?: unknown; r2?: unknown; c2?: unknown }; hyperlinkRank?: unknown } | null)[]) {
+  for (const area of (Array.isArray(areas) ? areas : []) as ({ range?: { r1?: unknown; c1?: unknown; r2?: unknown; c2?: unknown }; hyperlinkRank?: unknown } | null)[]) {
     const range = area?.range;
     if (!range) continue;
     const { r1: a1, c1: b1, r2: a2, c2: b2 } = range;
@@ -890,6 +889,26 @@ function ownLinksUnderHeldAreas(areas: unknown, after: CellMap, r1: number, r2: 
     if (a1 > r2 || a2 < r1 || b1 > c2 || b2 < c1) continue;
     const rank = area?.hyperlinkRank;
     over.push({ r1: a1, c1: b1, r2: a2, c2: b2, rank: typeof rank === "number" && Number.isInteger(rank) ? rank : undefined });
+  }
+  // A cell the sort took out from under every held area follows no area any
+  // more: its own link is the one over its place, and the mark it carried
+  // from its old place goes. Left on, the page said "under an area" of a cell
+  // the file it writes lists under none, and the written file read back
+  
+  // E9: D217, D220, D720, D722 and D733, sorted out of D412:D437 and its
+  // neighbours).
+  for (const key in after) {
+    const cell = after[key] as { hyperlinkUnderArea?: boolean } | undefined;
+    if (!cell || cell.hyperlinkUnderArea !== true) continue;
+    const at = key.indexOf(":");
+    const row = Number(key.slice(0, at));
+    const col = Number(key.slice(at + 1));
+    if (at <= 0 || !Number.isInteger(row) || !Number.isInteger(col)) continue;
+    if (row < r1 || row > r2 || col < c1 || col > c2) continue;
+    if (over.some((other) => row >= other.r1 && row <= other.r2 && col >= other.c1 && col <= other.c2)) continue;
+    const next = { ...cell } as Record<string, unknown>;
+    delete next.hyperlinkUnderArea;
+    after[key] = next as unknown as SpreadsheetCell;
   }
   if (over.length === 0) return;
   for (const area of over) {

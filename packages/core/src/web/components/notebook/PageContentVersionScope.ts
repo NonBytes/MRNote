@@ -24,6 +24,19 @@ export interface PageContentVersion {
 
 
   floorVersion?: number;
+  
+
+
+
+
+
+
+
+
+
+
+
+  provisional?: boolean;
 }
 
 export type PageContentVersionReader = () => PageContentVersion | null;
@@ -34,11 +47,18 @@ export const PageContentVersionContext = createContext<
   ((reader: PageContentVersionReader) => () => void) | null
 >(null);
 
+/** The readers' answers that decide for the page: a provisional one only
+ * while no other answers for it. */
+function decidingAnswers(current: readonly (PageContentVersion | null)[], pageId: string) {
+  const editorAnswers = current.some((value) => value?.pageId === pageId && value.provisional !== true);
+  return editorAnswers ? current.filter((value) => value?.provisional !== true) : current;
+}
+
 export function refreshMountedPageContent(
   readers: ReadonlySet<PageContentVersionReader>, pageId: string, version: unknown,
 ): boolean {
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 || !readers.size) return false;
-  const current = [...readers].map(read => read());
+  const current = decidingAnswers([...readers].map(read => read()), pageId);
   if (current.some(value => !value || value.pageId !== pageId || !value.refresh)) return false;
   for (const value of current) value!.refresh!(version);
   return true;
@@ -61,7 +81,7 @@ export function hasObservedPageContentVersion(
     value?.pageId === pageId &&
     Number.isSafeInteger(value.floorVersion) &&
     (value.floorVersion as number) >= incomingVersion)) return true;
-  for (const value of current) {
+  for (const value of decidingAnswers(current, pageId)) {
     if (
       !value ||
       value.pageId !== pageId ||

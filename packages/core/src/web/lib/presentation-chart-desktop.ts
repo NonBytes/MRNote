@@ -11,6 +11,7 @@ import {
   type PresentationChartAreaPaint,
   type PresentationChartEffectPreset,
   chartPointEffectiveStyle,
+  chartPointsWithSeriesPaint,
   chartRowsWithPointStyle,
   chartStyleRowExtras,
 } from "./presentation-chart-area-style";
@@ -237,6 +238,10 @@ export function setPresentationChartAreaStyle(
     ];
     if (next.length) Object.assign(format, { [key]: next });
     else delete format[key];
+    if (key === "seriesStyles" && normalized) {
+      const points = chartPointsWithSeriesPaint(format.sliceStyles, Number(index), existing, normalized);
+      if (points) format.sliceStyles = points;
+    }
   } else {
     if (style !== null && !normalized) return null;
     const key = area === "gridlines" ? "gridlineStyle" : area;

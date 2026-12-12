@@ -128,3 +128,28 @@ export function createPdfNativeLineModel(): PdfNativeLineModel {
     },
   };
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function pdfNativeLineReadsAsOpened(record: PdfNativeLineRecord | null,
+  opened: readonly (string | null | undefined)[]): PdfNativeLineRecord | null {
+  if (!record) return null;
+  const known = opened.filter((text): text is string => typeof text === "string");
+  if (!known.length) return record;
+  const words = (text: string) => text.replace(/\s+/gu, " ").trim();
+  const recorded = words(record.words);
+  return known.some((text) => words(text) === recorded) ? record : null;
+}

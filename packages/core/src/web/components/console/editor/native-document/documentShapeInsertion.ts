@@ -192,3 +192,16 @@ export function insertDocumentShapeContent(
     return true;
   };
 }
+
+
+
+
+
+
+
+
+
+export function listItemInlineShapesAccepted(): boolean {
+  if (typeof window === "undefined") return true;
+  return (window as { __docsListItemInlineShapesOff?: boolean }).__docsListItemInlineShapesOff !== true;
+}

@@ -78,3 +78,76 @@ export function pdfTextBoxRowsHeldByPdf(content: Record<string, unknown> | null 
 export function pdfTextBoxRowsOnlyInRecord(content: Record<string, unknown> | null | undefined): ReadonlySet<string> {
   return read(content).unwritten;
 }
+
+/** A row's box, by its id, when the row draws it (a row that takes its box
+ * out of the PDF draws none). */
+function liveRowOfBox(row: unknown): string | null {
+  const id = (row as { id?: unknown } | null)?.id;
+  if (typeof id !== "string" || !id.startsWith(ROW_OF_BOX)) return null;
+  const record = parseManagedNativeTextBoxShadow(row);
+  if (record && "deleted" in record && record.deleted) return null;
+  return id.slice(ROW_OF_BOX.length);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function pdfRowsKeepingListedTextBoxes<Row>(
+  rows: readonly Row[],
+  before: readonly unknown[],
+  listed: unknown,
+): { rows: Row[]; kept: string[] } {
+  const own = Array.isArray(listed) ? listed as PdfTextBoxEdit[] : [];
+  const standing = new Set(own.filter((box) => {
+    if (!box || box.created !== true || box.deleted === true || box.nativeSource || isNativePdfFreeTextRecord(box)) {
+      return false;
+    }
+    const drawn = (box.text ?? "").trim().length > 0 || (box.kind === "formula" && Boolean(box.latex?.trim()));
+    return !drawn || isManagedNativeTextBoxEditEligible(box);
+  }).map((box) => box.id));
+  if (!standing.size) return { rows: [...rows], kept: [] };
+  const held = new Map<string, unknown>();
+  for (const row of before) {
+    const box = liveRowOfBox(row);
+    if (box !== null && standing.has(box)) held.set(box, row);
+  }
+  if (!held.size) return { rows: [...rows], kept: [] };
+  const kept: string[] = [];
+  const next: Row[] = [];
+  const present = new Set<string>();
+  for (const row of rows) {
+    const id = (row as { id?: unknown } | null)?.id;
+    const box = typeof id === "string" && id.startsWith(ROW_OF_BOX) ? id.slice(ROW_OF_BOX.length) : null;
+    if (box !== null && held.has(box)) {
+      present.add(box);
+      if (liveRowOfBox(row) === null) {
+        kept.push(box);
+        next.push(held.get(box) as Row);
+        continue;
+      }
+    }
+    next.push(row);
+  }
+  for (const [box, row] of held) {
+    if (present.has(box)) continue;
+    kept.push(box);
+    next.push(row as Row);
+  }
+  return { rows: next, kept };
+}

@@ -18,26 +18,20 @@ import {
 import { formatFileSize } from "../../../../lib/errors/upload-failure";
 import { pageIsProtected } from "../../../../lib/office/office-encryption";
 import type { OversizedImportPreview } from "../../../../lib/office/oversized-import";
+import type { StoredOriginal } from "../../../../lib/document-import/storedOriginal";
 
 /**
- * A page that holds an imported file and none of its content: the file was
- * too large to open here, of a kind no page is made from, or unreadable. It
- * names the file, says why, and offers the original, as a file shared in a
- * cloud drive offers it when no preview exists.
+ * Downloading a page's stored original as it is, one at a time: refused (and
+ * said) for a page opened with its password, whose stored upload is plain;
+ * a failure said as the original's. Shared by every notice that offers it.
  */
-export const OriginalFileCard = memo(function OriginalFileCard({
-  pageId,
-  preview,
-}: {
-  pageId?: string;
-  preview: OversizedImportPreview;
-}) {
+export function useStoredOriginalDownload(
+  pageId: string | undefined,
+  original: StoredOriginal | null | undefined,
+): { readonly downloading: boolean; readonly download: () => Promise<void> } {
   const t = useTranslations("console-notebooks");
-  const original = preview.original;
   const [downloading, setDownloading] = useState(false);
   const inFlight = useRef(false);
-  const desktopOpen = original ? canOpenOriginalInDesktopApp() : false;
-
   const download = useCallback(async () => {
     if (!original || inFlight.current) return;
     inFlight.current = true;
@@ -57,6 +51,26 @@ export const OriginalFileCard = memo(function OriginalFileCard({
       setDownloading(false);
     }
   }, [original, pageId, t]);
+  return { downloading, download };
+}
+
+/**
+ * A page that holds an imported file and none of its content: the file was
+ * too large to open here, of a kind no page is made from, or unreadable. It
+ * names the file, says why, and offers the original, as a file shared in a
+ * cloud drive offers it when no preview exists.
+ */
+export const OriginalFileCard = memo(function OriginalFileCard({
+  pageId,
+  preview,
+}: {
+  pageId?: string;
+  preview: OversizedImportPreview;
+}) {
+  const t = useTranslations("console-notebooks");
+  const original = preview.original;
+  const { downloading, download } = useStoredOriginalDownload(pageId, original);
+  const desktopOpen = original ? canOpenOriginalInDesktopApp() : false;
 
   const openInApp = useCallback(async () => {
     if (!original) return;

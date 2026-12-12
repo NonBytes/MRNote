@@ -41,7 +41,8 @@ import type {
 } from "@mrnote/core/web/components/console/editor/native-document/documentCommands.ts";
 import {
   effectiveAutofitMode,
-  nativeAutofitResizesShape,
+  nativeAutofitStated,
+  textBoxIsOfTheFile,
   type AutofitMode,
 } from "@mrnote/core/web/lib/presentation-autofit.ts";
 import { applyPresentationHomeObjectAnchor } from "@mrnote/core/web/lib/presentation-home-object-text.ts";
@@ -214,8 +215,8 @@ export function presentationTextFrameWithDirection(
 
 /**
  * Do not Autofit / Shrink text on overflow / Resize shape to fit text, on the
- * block (the canonical place). Do not Autofit is stated only where it turns
- * off an imported box's `a:spAutoFit`; elsewhere it is the default, omitted.
+ * block (the canonical place). Do not Autofit is stated on a box of the file,
+ * whose own autofit it turns off; elsewhere it is the default, omitted.
  */
 export function presentationTextFrameWithAutofit(
   block: PresentationTextFrameBlock,
@@ -226,7 +227,7 @@ export function presentationTextFrameWithAutofit(
   delete style.autofit;
   const next = withStyle(block, style) as Record<string, unknown>;
   if (mode !== "none") next.autofit = mode;
-  else if (nativeAutofitResizesShape(block)) next.autofit = "none";
+  else if (nativeAutofitStated(block) || textBoxIsOfTheFile(block)) next.autofit = "none";
   else delete next.autofit;
   return next as PresentationTextFrameBlock;
 }

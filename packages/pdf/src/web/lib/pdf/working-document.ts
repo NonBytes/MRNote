@@ -246,6 +246,13 @@ export async function createPdfWorkingDocument(options: Omit<PdfWorkingSessionOp
       if (id) { try { options.onHeldRedone?.(id); } catch { /* the row follows at best */ } }
       return id;
     },
+    /** The edit the next Redo brings back, planned again on the copy's head
+     * when the head moved under it (see the session's replanUndoneLast). */
+    replanUndoneLast: (): Promise<"ready" | "none" | "moved" | "unplannable"> =>
+      closed ? Promise.resolve("none" as const) : active.replanUndoneLast(),
+    /** That edit let go, when it could not be planned again (see the
+     * session's discardUndoneLast). */
+    discardUndoneLast: (operationId: string): boolean => !closed && active.discardUndoneLast(operationId),
     reconcile(ack: PdfWorkingSaveAcknowledgement) {
       assertOpen();active.reconcile(ack);
       if (active.snapshot().pendingOperationIds.length) void publish().catch(() => undefined);

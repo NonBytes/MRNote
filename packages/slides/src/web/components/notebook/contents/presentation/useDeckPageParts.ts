@@ -249,6 +249,10 @@ export interface UseDeckPagePartsOptions<S extends DeckSlideLike> {
    * member's insert, delete or copy is kept and goes again when it is free.
    * Told once a wait, with the holder's name when the server gave it. */
   readonly onStructureWaiting?: (holder: string | null) => void;
+  /** A delete the server did not make because another member changed one of its slides after this window last
+   * held it (409 `deck_slide_edited_elsewhere`, SAVE-GUARANTEE S8: the edit wins): the slides are back on the rail;
+   * `deleteAnyway` deletes them all the same. */
+  readonly onDeleteKeptForEdit?: (slideId: string | null, deleteAnyway: () => void) => void;
   /** The room document's state vector (base64), or null without a room:
    * sent with an insert, delete or copy so the answer carries the room's
    * update for it. */
@@ -786,6 +790,11 @@ export function useDeckPageParts<S extends DeckSlideLike>(options: UseDeckPagePa
   /** Send the editor's inserts and deletes; true when nothing of them is
    * left to send (sent, or found already done). */
   const refusedStructure = useRef<string | null>(null);
+  /** `sendStructure` (defined below), for a delete made anyway from a notice. */
+  const sendStructureRef = useRef<(
+    savingFor: string,
+    structure: NonNullable<ReturnType<DeckPartsSession<S>["structuralChange"]>>,
+  ) => Promise<boolean>>(async () => false);
   /** How long the next try of a change waits while another member holds the page (0: not waiting). */
   const lockBackoff = useRef(0);
   /** The body of an insert, delete or copy: with the room's state vector
@@ -949,9 +958,17 @@ export function useDeckPageParts<S extends DeckSlideLike>(options: UseDeckPagePa
         // leaves (its Undo puts it back there).
         const restores = deletedRestores(session.currentMarker?.order ?? [], structure.deletes)
           .map((run) => ({ ...run, slides: session.restorableSlides(run.ids) }));
+        // Each slide as this window held it at the delete: one another member changed since is kept (S8). This
+        // member's own typing there has to have reached the room first, or it would read as someone else's.
+        const bases = structure.bases && Object.keys(structure.bases).length > 0 ? structure.bases : null;
+        if (bases) {
+          const parts = new Set(structure.deletes.map((id) => session.partOf(id) ?? 0));
+          await Promise.all([...roomsRef.current.entries()].filter(([index]) => parts.has(index))
+            .map(([, { room }]) => room.delivered(DECK_ROOM_WAIT_MS)));
+        }
         const receipt = await untilRoomSaved(() => apiPost<DeckSlidesReceipt>(
           `/api/v1/pages/${encodeURIComponent(savingFor)}/deck-parts/delete-slides`,
-          onBase({ slide_ids: structure.deletes }),
+          onBase({ slide_ids: structure.deletes, ...(bases ? { base_slides: bases } : {}) }),
         ), stillFor);
         if (!landedOnBase(receipt)) {
           for (const restore of restores) {
@@ -990,6 +1007,24 @@ export function useDeckPageParts<S extends DeckSlideLike>(options: UseDeckPagePa
         // Still being typed in after untilRoomSaved's wait: the change is
         // kept and goes again with the next flush.
         scheduleFlush(DECK_PART_POLL_MS);
+        return false;
+      }
+      if (status === 409 && code === "deck_slide_edited_elsewhere") {
+        // Another member changed a slide this delete takes after this window last held it: nothing was deleted
+        // (the edit wins). The deletes are taken back and the rail reads the order again, which brings the slides
+        // back (read with them still this window's own deletes, the rail kept them off and the next save sent the
+        
+        const ids = [...structure.deletes];
+        session.structuralDiscarded();
+        session.takeBackDeletes(ids);
+        await optionsRef.current.refreshBody().catch(() => undefined);
+        optionsRef.current.onStructureChanged();
+        optionsRef.current.resave();
+        const named = isApiRequestError(error) ? error.details?.slideId : undefined;
+        optionsRef.current.onDeleteKeptForEdit?.(typeof named === "string" ? named : null, () => {
+          if (session.page !== savingFor) return;
+          void sendStructureRef.current(savingFor, { deletes: ids, inserts: [] });
+        });
         return false;
       }
       if (status === 409 && code && STRUCTURAL_REREAD_CODES.has(code)) {
@@ -1075,6 +1110,7 @@ export function useDeckPageParts<S extends DeckSlideLike>(options: UseDeckPagePa
     savingFor: string,
     structure: NonNullable<ReturnType<DeckPartsSession<S>["structuralChange"]>>,
   ): Promise<boolean> => whileStructureWrites(sendStructureHeld(savingFor, structure)), [sendStructureHeld, whileStructureWrites]);
+  sendStructureRef.current = sendStructure;
 
   const flush = useCallback(async () => {
     if (flushing.current || !active || !optionsRef.current.writable) return;

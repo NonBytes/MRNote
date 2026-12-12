@@ -165,6 +165,20 @@ export interface PdfWorkingSessionOptions {
   readonly mergeTextOnPeer?: (input: { id: string; sourceBytes: Uint8Array; sourceSha256: string;
     selection: PdfNativeListTextSelectionEvidence; replacementText: string }) =>
     Promise<Readonly<{ selection: PdfNativeListTextSelectionEvidence; replacementText: string }> | null>;
+  
+
+
+
+
+
+
+
+
+
+
+  readonly replanTextByEngine?: (input: { id: string; sourceBytes: Uint8Array; sourceSha256: string;
+    savedSource: PdfEngineSourceIdentity; selection: PdfNativeListTextSelectionEvidence; replacementText: string;
+    refusal: unknown }) => Promise<Readonly<{ candidateBytes: Uint8Array; outputSha256: string }> | null>;
   readonly prepareEngineRecipe?: (input: { recipe: PdfWorkingEngineRecipe; id: string; sourceBytes: Uint8Array;
     sourceSha256: string; savedSource: PdfEngineSourceIdentity;
     /** `sourceBytes` hold exactly the content the edit was first planned on,
@@ -201,6 +215,9 @@ export interface PdfWorkingSessionOptions {
   /** Whether a queued engine edit may go in a chain: its record is its
    * bytes alone, and its history is the plain one of an engine edit. */
   readonly chainEligible?: (operationId: string) => boolean;
+  /** Whether an edit being staged is an Undo or Redo of the saved history
+   * (or a step of one): it does not end what Redo could bring back. */
+  readonly stagedAsHistory?: (operationId: string) => boolean;
 }
 
 /** Verified local edits and durable publication have distinct revisions.
@@ -394,12 +411,23 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
           });
           if (merged) { found = merged.selection; replacementText = merged.replacementText; }
         }
-        const compiled = await compilePdfNativeTextOffThread({ sourceBytes: Uint8Array.from(saved),
-          selection: found ?? { ...selection, sourceSha256: savedSource.sourceSha256 },
-          replacementText, signal: new AbortController().signal,
-          engineSource: { pageId: options.pageId, resourceId: savedSource.resourceId,
-            resourceVersionId: savedSource.resourceVersionId } });
-        candidate = compiled.prepared.candidateBytes; sha256 = compiled.prepared.candidateSha256;
+        const onSaved = found ?? { ...selection, sourceSha256: savedSource.sourceSha256 };
+        try {
+          const compiled = await compilePdfNativeTextOffThread({ sourceBytes: Uint8Array.from(saved),
+            selection: onSaved, replacementText, signal: new AbortController().signal,
+            engineSource: { pageId: options.pageId, resourceId: savedSource.resourceId,
+              resourceVersionId: savedSource.resourceVersionId } });
+          candidate = compiled.prepared.candidateBytes; sha256 = compiled.prepared.candidateSha256;
+        } catch (refusal) {
+          // (The compile's own answer stands when the engine has none.)
+          const planned = options.replanTextByEngine
+            ? await options.replanTextByEngine({ id: operation.id, sourceBytes: Uint8Array.from(saved),
+                sourceSha256: savedSource.sourceSha256, savedSource, selection: onSaved, replacementText, refusal })
+                .catch(() => null)
+            : null;
+          if (!planned) throw refusal;
+          candidate = planned.candidateBytes; sha256 = planned.outputSha256;
+        }
       }
       if (!appendedTo(saved, savedSource.sourceSha256, candidate)) { candidate.fill(0); return null; }
       savedBytes.fill(0); savedBytes = Uint8Array.from(saved);
@@ -519,7 +547,9 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
         return operation;
       } finally { bytes.fill(0); prepared?.candidateBytes.fill(0); preparing = false; }
     },
-    stage(operation: PdfLocalTextOperation) {
+    /** `keepRedo`: the edit is an Undo or Redo of the saved history (or a
+     * step of one), not a new edit: what Redo could bring back stays. */
+    stage(operation: PdfLocalTextOperation, stageOptions?: Readonly<{ keepRedo?: boolean }>) {
       checkAuthority(); const data = owned.get(operation);
       if (!data || data.authority !== authority.key || pending.includes(operation) || operation.pageId !== options.pageId ||
         operation.baseWorkingRevision !== workingRevision || operation.baseSha256 !== workingSha256)
@@ -535,9 +565,16 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
       registerHead(workingSha256);
       if (data.kind === "text") notePdfNativeHeadUnheld(workingSha256, base);
       pending.push(operation);
-      // A new edit ends what Redo could bring back, as in WPS.
-      undone.length = 0;
-      for (const prior of owned.keys()) if (prior !== operation && !pending.includes(prior)) clearOperation(prior);
+      // A new edit ends what Redo could bring back, as in WPS and Word. An
+      // Undo or Redo of the saved history staged here is not one: an edit
+      // taken back before it was saved still comes back after the saved
+      
+      // Redo x4 -- the last line's words were gone for good, dropped here by
+      // the second Undo). It is planned again on the head then
+      // (replanUndoneLast).
+      if (!stageOptions?.keepRedo && !options.stagedAsHistory?.(operation.id)) undone.length = 0;
+      for (const prior of owned.keys())
+        if (prior !== operation && !pending.includes(prior) && !undone.includes(prior)) clearOperation(prior);
       options.onChange?.();
     },
     /** Undo the newest queued edit that is not saved yet: the working copy
@@ -579,6 +616,90 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
       options.onChange?.();
       return operation.id;
     },
+    /** The edit the last held Undo took back, planned again on the copy's
+     * head when the head is no longer the bytes it was planned on: Undo and
+     * Redo of the saved history staged after it moved the head (their
+     * revisions append to it, the content back as it was), or the copy took
+     * the saved version's rewritten file. Redo then puts it back with
+     * restageLast. A line is found again by its words (relocateTextSelection)
+     * or at its place; any other edit is planned again from its recipe.
+     * "ready": it stands on the head now (or did already); "none": nothing
+     * undone, or a plan is being made; "moved": the head moved while it was
+     * planned (nothing changed); "unplannable": what it changes is not on
+     * the head as it was -- it stays undone, for the window to keep its
+     * words and let it go (discardUndoneLast). */
+    async replanUndoneLast(): Promise<"ready" | "none" | "moved" | "unplannable"> {
+      checkAuthority();
+      if (preparing || !undone.length) return "none";
+      const operation = undone[undone.length - 1], data = owned.get(operation);
+      if (!data) return "none";
+      if (operation.baseWorkingRevision === workingRevision && operation.baseSha256 === workingSha256) return "ready";
+      preparing = true;
+      const revision = workingRevision, sha256 = workingSha256, bytes = Uint8Array.from(workingBytes);
+      let replanned: OwnedOperation | null = null, outputSha256 = "";
+      try {
+        if (data.kind === "text") {
+          const selection = data.plan.evidence.selection;
+          if (!selection) return "unplannable";
+          const found = options.relocateTextSelection
+            ? await options.relocateTextSelection({ sourceBytes: Uint8Array.from(bytes), sourceSha256: sha256, selection })
+              .catch(() => null)
+            : null;
+          const compiled = await compilePdfNativeTextOffThread({ sourceBytes: Uint8Array.from(bytes),
+            selection: found ?? { ...selection, sourceSha256: sha256 },
+            replacementText: data.plan.evidence.replacementDisplayText, signal: new AbortController().signal,
+            engineSource: { pageId: options.pageId, resourceId: savedSource.resourceId,
+              resourceVersionId: savedSource.resourceVersionId } });
+          const prepared = compiled.prepared;
+          if (prepared.request.identity.sourceSha256 !== sha256 || prepared.candidateBytes.length < bytes.length) {
+            prepared.candidateBytes.fill(0);
+            return "unplannable";
+          }
+          replanned = { kind: "text", prepared, plan: compiled.plan, authority: authority.key,
+            ...(revision === savedRevision && Number.isSafeInteger(prepared.sourceXrefSections)
+              ? { checkpoint: Object.freeze({ source: savedSource, xrefSections: prepared.sourceXrefSections! }) } : {}) };
+          outputSha256 = prepared.candidateSha256;
+        } else {
+          if (!options.prepareEngineRecipe) return "unplannable";
+          const prepared = await options.prepareEngineRecipe({ recipe: data.recipe, id: operation.id,
+            sourceBytes: Uint8Array.from(bytes), sourceSha256: sha256, savedSource,
+            copyPlannedOutput: () => Uint8Array.from(data.candidateBytes) });
+          replanned = { kind: "engine", candidateBytes: Uint8Array.from(prepared.candidateBytes), authority: authority.key,
+            recipe: prepared.recipe, bindRecord: prepared.bindRecord };
+          prepared.candidateBytes.fill(0);
+          outputSha256 = prepared.outputSha256;
+        }
+      } catch {
+        return "unplannable";
+      } finally {
+        bytes.fill(0); preparing = false;
+        // (Not taken below: its bytes go.)
+        if (replanned && (outputSha256 === sha256 || !/^[a-f0-9]{64}$/.test(outputSha256))) {
+          candidateOf(replanned).fill(0); replanned = null;
+        }
+      }
+      if (!replanned) return "unplannable";
+      let current = false;
+      try { checkAuthority(); current = true; } catch { /* the copy changed hands: nothing to put back */ }
+      if (!current || workingRevision !== revision || workingSha256 !== sha256 || undone[undone.length - 1] !== operation) {
+        candidateOf(replanned).fill(0);
+        return "moved";
+      }
+      const next: PdfLocalTextOperation = Object.freeze({ id: operation.id, pageId: options.pageId,
+        baseWorkingRevision: revision, baseSha256: sha256, outputSha256 });
+      clearOperation(operation);
+      owned.set(next, replanned);
+      undone[undone.length - 1] = next;
+      return "ready";
+    },
+    /** Let the edit the last held Undo took back go (its Redo could not be
+     * planned on the head, replanUndoneLast): the window keeps its words. */
+    discardUndoneLast(operationId: string): boolean {
+      if (disposed || preparing || undone[undone.length - 1]?.id !== operationId) return false;
+      clearOperation(undone.pop()!);
+      options.onChange?.();
+      return true;
+    },
     
 
 
@@ -592,9 +713,9 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
       if (!idle() || await sha256PdfBytes(bytes) !== savedSource.sourceSha256) return false;
       checkAuthority();
       if (!idle()) return false;
-      // A Redo of an edit taken back before it was saved was planned on the
-      // old bytes: it goes (an edit typed now starts a new history anyway).
-      for (const operation of undone.splice(0)) clearOperation(operation);
+      // A Redo of an edit taken back before it was saved stays: these bytes
+      // hold the same content, and its Redo plans it again on them
+      // (replanUndoneLast; an edit typed now ends it, as any new edit).
       workingBytes.fill(0); workingBytes = Uint8Array.from(bytes);
       savedBytes.fill(0); savedBytes = Uint8Array.from(bytes);
       workingSha256 = savedSource.sourceSha256; rewritten = null; onPeerVersion = false;
@@ -682,7 +803,7 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
     },
     /** Stage an engine-planned edit whose candidate was planned on the
      * current working bytes (see PdfWorkingEngineRecipe). */
-    stageEngine(input: PdfWorkingEngineOperationInput): PdfLocalTextOperation {
+    stageEngine(input: PdfWorkingEngineOperationInput, stageOptions?: Readonly<{ keepRedo?: boolean }>): PdfLocalTextOperation {
       checkAuthority();
       if (preparing || !input.id || ids.has(input.id) || !input.candidateBytes.length ||
         input.candidateBytes.length > MAX_MRAI_NATIVE_SOURCE_BYTES || !/^[a-f0-9]{64}$/.test(input.outputSha256) ||
@@ -693,7 +814,7 @@ async function createWorkingSession(options: PdfWorkingSessionOptions, initialRe
       owned.set(operation, { kind: "engine", candidateBytes: Uint8Array.from(input.candidateBytes), authority: authority.key,
         recipe: input.recipe, bindRecord: input.bindRecord });
       ids.add(input.id);
-      try { session.stage(operation); }
+      try { session.stage(operation, stageOptions); }
       catch (error) { clearOperation(operation); ids.delete(input.id); throw error; }
       return operation;
     },

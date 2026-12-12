@@ -9,7 +9,12 @@ export interface DockAction {
   id: string;
   /** A 20-24 px single-colour icon (currentColor). */
   icon: ReactNode;
+  /** One of the dock's own pictures (DockArtwork's kind) to stand among the creating items instead, at their size
+   *  and with their rise on hover; unknown names fall back to `icon` among the actions. */
+  art?: string;
   label: string;
+  /** What the button opened is showing (a menu, a panel): the bar says so, and keeps its own tooltip off it. */
+  open?: boolean;
   /** Pressed (with the button's box on screen). */
   run(anchor: DOMRect): void;
 }

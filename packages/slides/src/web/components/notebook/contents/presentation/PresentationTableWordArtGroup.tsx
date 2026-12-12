@@ -143,7 +143,7 @@ export function PresentationTableWordArtGroup({
                   onSelect={() => onStyle(style.id)}
                   style={{ justifyContent: "center", height: 40, padding: 0 }}
                 >
-                  <OfficeWordArtPreview paint={style.paint} sample="A" />
+                  <OfficeWordArtPreview paint={style.paint} sample="A" size={28} />
                 </DropdownMenuItem>
               ))}
             </div>

@@ -352,33 +352,91 @@ export function reconcilePresentationThemeColors(
   return withBindings(after, bindings);
 }
 
+/** The theme colour a writer painted each field of a block in. */
+export type PresentationThemeColorRefs = Partial<Record<PresentationThemeColorField, OfficeThemeColorRef>>;
 
-
-
-
-
-
-
-
-export function presentationBlockKeepingThemeBindings(
-  before: PresentationBlock,
-  after: PresentationBlock,
+/**
+ * `block` bound to the theme colours its writer names (a Shape Style's column,
+ * a new shape's Accent 1): each where it draws, under `colors`, the very
+ * colour the field holds. Named, not found by colour: in a theme whose
+ * Accent 2 and Accent 6 are one colour, the Accent 6 style stays Accent 6's.
+ * A field the writer names nothing for keeps the reference it had while that
+ * still draws its colour.
+ */
+export function presentationBlockInThemeColors(
+  block: PresentationBlock,
+  refs: PresentationThemeColorRefs,
   colors: OfficeThemeGridColors,
 ): PresentationBlock {
-  if (!presentationBlockThemeColorBindings(before)) return after;
-  const current = { ...(presentationBlockThemeColorBindings(after) ?? {}) } as Record<string, PresentationThemeColorBinding>;
-  let changed = false;
-  for (const field of blockFields(after)) {
-    const binding = presentationThemeColorBinding(before, field);
-    if (!binding || current[field]) continue;
-    const value = normalizeHexColor((after as Record<string, unknown>)[field]);
-    const resolved = officeThemeRefHex(binding, colors);
-    if (value && resolved === value) {
-      current[field] = { ...binding, rgb: value };
-      changed = true;
-    }
+  const stored = presentationBlockThemeColorBindings(block);
+  const bindings: PresentationThemeColorBindings = {};
+  for (const field of blockFields(block)) {
+    const value = normalizeHexColor((block as Record<string, unknown>)[field]);
+    const own = stored?.[field];
+    const ref = [refs[field], own].find((one) => one && value && officeThemeRefHex(one, colors) === value);
+    if (ref && value) bindings[field] = { ...ref, rgb: value };
   }
-  return changed ? withBindings(after, current as PresentationThemeColorBindings) : after;
+  return sameBindings(stored, bindings) ? block : withBindings(block, bindings);
+}
+
+
+
+
+
+
+
+
+
+
+export function presentationRestyledBlockInThemeColors(
+  before: PresentationBlock,
+  after: PresentationBlock,
+  refs: PresentationThemeColorRefs,
+  colors: OfficeThemeGridColors,
+): PresentationBlock {
+  const had = presentationBlockThemeColorBindings(before);
+  const bindings: PresentationThemeColorBindings = {};
+  for (const field of blockFields(after)) {
+    const value = normalizeHexColor((after as Record<string, unknown>)[field]);
+    const own = had?.[field];
+    if (!value || (!own && value === normalizeHexColor((before as Record<string, unknown>)[field]))) continue;
+    const ref =
+      [own, refs[field]].find((one) => one && officeThemeRefHex(one, colors) === value) ??
+      (own ? presentationThemeSlotPicks(colors).find((pick) => normalizeHexColor(pick.color) === value)?.ref : null);
+    if (ref) bindings[field] = { ...ref, rgb: value };
+  }
+  return sameBindings(presentationBlockThemeColorBindings(after), bindings) ? after : withBindings(after, bindings);
+}
+
+/** Whether two sets of bindings say the same, in whatever order of fields. */
+function sameBindings(
+  left: PresentationThemeColorBindings | undefined,
+  right: PresentationThemeColorBindings,
+): boolean {
+  const fields = new Set([...Object.keys(left ?? {}), ...Object.keys(right)] as PresentationThemeColorField[]);
+  return [...fields].every((field) => JSON.stringify(left?.[field]) === JSON.stringify(right[field]));
+}
+
+/**
+ * `painted` (Format Painter's target) bound to the theme colours its source
+ * was: each field that now holds the colour the source's reference drew. One
+ * the source bound to nothing keeps the target's own only while it is still
+ * that colour.
+ */
+export function presentationBlockWithPaintedBindings(
+  target: PresentationBlock,
+  painted: PresentationBlock,
+  source: PresentationThemeColorBindings | null | undefined,
+): PresentationBlock {
+  const own = reconcilePresentationThemeColors(target, painted, null);
+  if (!source) return own;
+  const stored = presentationBlockThemeColorBindings(own);
+  const bindings: PresentationThemeColorBindings = { ...stored };
+  for (const field of blockFields(own)) {
+    const binding = source[field];
+    if (binding && normalizeHexColor((own as Record<string, unknown>)[field]) === binding.rgb) bindings[field] = { ...binding };
+  }
+  return sameBindings(stored, bindings) ? own : withBindings(own, bindings);
 }
 
 /**

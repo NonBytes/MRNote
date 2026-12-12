@@ -28,3 +28,8 @@ export function grownLineSelectionOn<Selection>(
 export function pdfPeerMergeOptions(_options: unknown, _merge: PdfPeerLineMerge): Record<string, unknown> | undefined | null {
   return null;
 }
+
+/** The words a line let go as a conflict keeps as its draft: this window's. */
+export function pdfPeerLineDraftWords(_base: string, _theirs: string, ours: string): string {
+  return ours;
+}

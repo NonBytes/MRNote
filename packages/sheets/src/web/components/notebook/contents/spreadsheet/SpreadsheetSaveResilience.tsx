@@ -62,7 +62,7 @@ import { openReauthWindow, reauthLoginUrl, watchSessionRestore } from "@mrnote/c
 import { saveWorkbookCopyToNotebook } from "../../../../lib/spreadsheet/save-copy-to-notebook";
 import { downloadUnsavedWorkbookCopy, safeWorkbookFileName } from "../../../../lib/spreadsheet/unsaved-copy";
 import type { TiledSheets } from "../../../../lib/spreadsheet/tiled-sheets";
-import { readImportRepairs } from "@mrnote/core/web/lib/import-repairs.ts";
+import { importRepairHeadlineIn, readImportRepairs } from "@mrnote/core/web/lib/import-repairs.ts";
 import type { PageExportLastGoodCopy } from "@mrnote/core/web/lib/page-export.ts";
 import { pageInterfaceLocale } from "@mrnote/core/web/lib/i18n/content-locale.ts";
 
@@ -1150,6 +1150,7 @@ export function SpreadsheetImportRepairDialog({
       pageId={pageId}
       repairs={repairs}
       title={t("spreadsheet.importRepair.title", { name })}
+      headline={importRepairHeadlineIn(repairs, (key, values) => String(t(key as never, values as never)))}
       body={t("spreadsheet.importRepair.body")}
       closeLabel={t("spreadsheet.importRepair.close")}
       actionLabel={(action) => t(`importStatus.repairAction.${action}`)}

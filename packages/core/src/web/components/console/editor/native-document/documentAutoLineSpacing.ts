@@ -11,7 +11,7 @@ import { editsStayInsideTextblocks, plainTextEdits } from "./textblockOnlyEdits"
 import { msSinceTyping, TYPING_IDLE_MS } from "../../../../lib/typing-session";
 import { mergedRanges, touchedRanges } from "./touchedTextblocks";
 import { decorationMapping, removeDecorationList } from "./fastRangeMapping";
-import { LAYOUT_METRICS_FLUSH_EVENT, layoutMetricsFlushDeadline, noteLayoutMetricsFlushPartial, sourceFontPlanIsReady, writeDocumentLayoutStatus, DOCUMENT_AUTO_LINE_SPACING_PENDING } from "./documentLayoutStatus";
+import { LAYOUT_METRICS_FLUSH_EVENT, LAYOUT_METRICS_WHOLE_EVENT, layoutMetricsFlushDeadline, noteLayoutMetricsFlushPartial, sourceFontPlanIsReady, writeDocumentLayoutStatus, DOCUMENT_AUTO_LINE_SPACING_PENDING } from "./documentLayoutStatus";
 import { blockDomLocator, type BlockDomLocator } from "./blockDomLocator";
 import { blockTextReader, type BlockTextReader } from "./blockTextReader";
 import { OFFICE_FONT_ASSETS_EVENT } from "../../../office-ribbon/officeFontAssets";
@@ -3566,6 +3566,16 @@ export const DocumentAutoLineSpacing = Extension.create<{ waitForSourceFontPlan:
           schedule();
         };
         view.dom.addEventListener(PAGE_LEDGER_CONVERGED_EVENT, onLedgerConverged);
+        // A print that took up a kept layout (LAYOUT_METRICS_WHOLE_EVENT): the
+        // whole document is read once, a pass under way given up for it (its
+        // blocks measured stay cached, so mostly replayed; a row's kept boxes
+        // are taken back unmeasured).
+        const onWhole = () => {
+          wholePassNext = true;
+          run = null;
+          schedule();
+        };
+        view.dom.addEventListener(LAYOUT_METRICS_WHOLE_EVENT, onWhole);
         const fonts = view.dom.ownerDocument.fonts;
         fonts?.addEventListener("loadingdone", onFontsLoaded);
         view.dom.ownerDocument.addEventListener(OFFICE_FONT_ASSETS_EVENT, onFontAssets);
@@ -3616,6 +3626,7 @@ export const DocumentAutoLineSpacing = Extension.create<{ waitForSourceFontPlan:
             view.dom.removeEventListener("mrn-page-rebalance", onSourceFontPlan);
             view.dom.removeEventListener(LAYOUT_METRICS_FLUSH_EVENT, onMetricsFlush);
             view.dom.removeEventListener(PAGE_LEDGER_CONVERGED_EVENT, onLedgerConverged);
+            view.dom.removeEventListener(LAYOUT_METRICS_WHOLE_EVENT, onWhole);
             cache.clear();
             lineBoxes.clear();
             blocks.clear();

@@ -8,6 +8,7 @@ import { assertNoStringifiedPageKey } from "./page-key-guard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { apiGet, apiPut, ApiRequestError } from "./api";
+import type { StoredOriginal } from "./document-import/storedOriginal";
 import { reportClientError } from "./errors/report-beacon";
 import { sameDocumentAuthorContent } from "../__cut__/m318e23f593";
 import { fillsDerivedIdentitiesOnly, grownByTyping, mergeCanonicalBlocks, sameAuthoredBlock, sameAuthoredBody, samePartReading, type MergeBlock } from "./collab/canonical-block-merge";
@@ -958,6 +959,15 @@ export function withPartsLoadedSince<T>(
 /** `window.__docsPartRoomEmptyReadGuardOff = true`: a part's room read as
  * holding no block is merged as any reading (as before): the part's blocks
  * taken out of the view as if a member had deleted them all. */
+/** `window.__docsPartArrivalEditsKeptOff = true`: a part read back from the
+ * view once it is in is taken as the stored part whatever it holds (as
+ * before): a key typed into it while it was coming in is then counted as
+ * stored and as the room's base, and the room's first reading takes it out. */
+function partArrivalEditsKeptOff(): boolean {
+  return typeof window !== "undefined" &&
+    (window as Window & { __docsPartArrivalEditsKeptOff?: boolean }).__docsPartArrivalEditsKeptOff === true;
+}
+
 function partRoomEmptyReadGuardOff(): boolean {
   return typeof window !== "undefined" &&
     (window as Window & { __docsPartRoomEmptyReadGuardOff?: boolean }).__docsPartRoomEmptyReadGuardOff === true;
@@ -1213,6 +1223,10 @@ export interface DocumentPartResponse {
   readonly reason?: string | null;
   /** The part is saved on its own (`PUT`) from an editor that may write. */
   readonly editable?: boolean;
+  /** A part left `failed` that nothing is reading: the stored upload the
+   * import read, offered whole beside it (docx_progressive_import.
+   * failed_parts_notice). */
+  readonly original?: StoredOriginal | null;
   readonly content: {
     readonly type?: unknown;
     readonly content?: unknown;
@@ -1220,6 +1234,29 @@ export interface DocumentPartResponse {
     readonly media?: unknown;
     readonly deckReceipts?: unknown;
   } | null;
+}
+
+/** The original a failed part's answer names, as the one already kept when it
+ * is the same file (the notice is not drawn again at every look). */
+function keptImportOriginal(
+  kept: { current: StoredOriginal | null },
+  value: unknown,
+): StoredOriginal | null {
+  const read = readStoredOriginal(value);
+  if (!read) return (kept.current = null);
+  const current = kept.current;
+  if (current && current.dataItemId === read.dataItemId && current.filename === read.filename && current.sizeBytes === read.sizeBytes) {
+    return current;
+  }
+  return (kept.current = read);
+}
+
+function readStoredOriginal(value: unknown): StoredOriginal | null {
+  if (!value || typeof value !== "object") return null;
+  const { dataItemId, filename, sizeBytes } = value as Record<string, unknown>;
+  if (typeof dataItemId !== "string" || !dataItemId || typeof filename !== "string") return null;
+  if (typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes) || sizeBytes < 0) return null;
+  return Object.freeze({ dataItemId, filename, sizeBytes });
 }
 
 /** One later part of a page held as parts. `init` for a reader that must
@@ -1253,6 +1290,11 @@ export interface DocumentPartsState {
   /** The import is still reading the next part (it opened from the first),
    * or could not. */
   readonly importing?: "pending" | "failed" | null;
+  /** Failed for good: the same original read again is refused the same way
+   * (the server's `reason: "refused"`), so reading it again is not offered. */
+  readonly importRefused?: boolean;
+  /** The original the failed import read, downloadable as it is. */
+  readonly importOriginal?: StoredOriginal | null;
   /** Typed in a view the save gate stopped, offered back and never applied. */
   readonly refusedText?: string | null;
   /** Every part is being read at once (loadsPartsAtOnce). */
@@ -1353,6 +1395,8 @@ export interface DocumentPartRoomsView {
   readonly bodySaved?: (contentVersion: number) => void;
   /** Everything this view holds is in its rooms, as far as they are in use. */
   readonly settled?: () => void;
+  /** The view waits to be told so. */
+  readonly unsettled?: () => boolean;
   /** Another member said where they are (the body's room carries it). */
   readonly presence?: (bytes: Uint8Array) => void;
   /** This member's body room was (re)joined: they say where they are. */
@@ -1433,6 +1477,9 @@ export interface DocumentPartsClosing {
 
 export interface DocumentPageParts {
   readonly state: DocumentPartsState;
+  /** The body's own room is still being joined (no longer than its first
+   * reading is waited for): nothing of the body can be stored yet. */
+  readonly bodyRoomAwaited: () => boolean;
   /** See DocumentPartsClosing. */
   readonly closingParts: () => DocumentPartsClosing | null;
   /** The view's serialization has just been made: what it holds goes to the
@@ -1461,6 +1508,11 @@ export interface DocumentPageParts {
   readonly noteHand: () => void;
   /** The view's document changed: its rooms hear of it shortly. */
   readonly noteViewChanged: () => void;
+  /** A change of the document made here (a key, a paste, an AI edit landing,
+   * Undo -- every transaction that changes the document and is neither a
+   * part going in nor a room's merge). Counted while a part is on its way in:
+   * that part is then read as edited by this member (partArrivalEditsKeptOff). */
+  readonly noteAuthoredChange: () => void;
   readonly dismissRefusedText: () => void;
   /** Whether the view holds the document as stored now, part by part: the
    * body as `storedBody` says it, and every later part it has read as the part
@@ -1833,6 +1885,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
    * (opened from the first part): the body's document attributes are the first
    * part's reading until something brings the whole read's. */
   const openedMidImport = useRef(false);
+  const importOriginalRef = useRef<StoredOriginal | null>(null);
   /** The page was read once for the whole read's document attributes. */
   const importAttrsRead = useRef(false);
   /** The view holds the document's definitions (DOCUMENT_DEFINITION_ATTRS) as
@@ -1938,6 +1991,12 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
   // owned and partly in the view meanwhile. A save then reads it short:
   // neither checked nor counted until it is all in (partsReadRight).
   const arrivingPart = useRef<number | null>(null);
+  // The changes this member made to the document while that part was going in
+  // (noteAuthoredChange). Not asked where: a part with any is read as edited.
+  const arrivalEdits = useRef(0);
+  const noteAuthoredChange = useCallback(() => {
+    if (arrivingPart.current !== null) arrivalEdits.current += 1;
+  }, []);
   // How often each Word element (a top-level block's `source.sourceAnchor`)
   // stands in the body and the parts loaded, as the server stored them. No
   // gesture puts an element in a second time (a paste or a copy brings no
@@ -2342,6 +2401,9 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
     return live.room.status === "connecting" && Date.now() - live.askedAt < ROOM_FIRST_READ_WAIT_MS;
   }, []);
 
+  const bodyRoomAwaited = useCallback((): boolean => !blockedRef.current && optionsRef.current.writable &&
+    roomHolds(0) && rooms.current.get(0)?.room.accepting !== true, [roomHolds]);
+
   const flushSaves = useCallback(async () => {
     if (savingRef.current || !pageId) return;
     savingRef.current = true;
@@ -2552,14 +2614,32 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
     return () => window.removeEventListener("beforeunload", warn);
   }, [state.saving]);
 
+  const stepLook = useRef<number | null>(null);
+  const publishViewRef = useRef<() => boolean>(() => true);
   /** The rooms' part of what is still unsaved, said as the page's status says. */
   const noteRoomsState = useCallback(() => {
     let unsaved = false;
     // A room refused for the session's restriction sends nothing again: not "saving" for good.
     for (const live of rooms.current.values()) if (live.room.unsaved && live.room.refusedFor === null) unsaved = true;
     publish({ saving: unsaved || pending.current.size > 0 });
-    if (!unsaved && pending.current.size === 0 && roomHolds(0)) optionsRef.current.partRooms?.settled?.();
-  }, [publish, roomHolds]);
+    // Said only of a body its room has read and holds whole: a room still
+    // being joined holds nothing of it yet (what was typed in those seconds
+    
+    // published.
+    const body = rooms.current.get(0);
+    const view = optionsRef.current.partRooms;
+    if (unsaved || pending.current.size > 0 || !view || !body?.inView || !body.room.accepting) return;
+    const doc = view.viewDoc();
+    if (doc && doc === roomsInStepWith.current) { view.settled?.(); return; }
+    // (Read, but not looked at since: it is, once, and says so itself.)
+    if (view.unsettled?.() && stepLook.current === null) {
+      stepLook.current = window.setTimeout(() => {
+        stepLook.current = null;
+        publishViewRef.current();
+      }, 0);
+    }
+  }, [publish]);
+  useEffect(() => () => { if (stepLook.current !== null) window.clearTimeout(stepLook.current); stepLook.current = null; }, []);
 
   /**
    * Whatever the view holds that its rooms have not heard of goes to them now.
@@ -2738,6 +2818,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
     noteRoomsState();
     return true;
   }, [block, noteRoomsState, pageId, partsReadRight, viewIsThisReading]);
+  useEffect(() => { publishViewRef.current = publishViewToRooms; }, [publishViewToRooms]);
 
   /** A room read (first, or afresh after the server seeded it again): what it
    * says, what the view holds and the two's last agreement are merged, the
@@ -3560,7 +3641,12 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
       if (part.status === "pending" || part.status === "failed") {
         // A long document opened from its first part: the import has yet to
         // read this one, and answers it soon; nothing to add meanwhile.
-        publish({ importing: part.status });
+        publish({
+          importing: part.status,
+          ...(part.status === "failed"
+            ? { importRefused: part.reason === "refused", importOriginal: keptImportOriginal(importOriginalRef, part.original) }
+            : {}),
+        });
         if (part.status === "pending") openedMidImport.current = true;
         if (part.status === "pending") {
           if (importRetry.current) clearTimeout(importRetry.current);
@@ -3578,6 +3664,15 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
         void readImportedAttrs();
       }
       const stored = Array.isArray(part.content?.content) ? (part.content?.content as unknown[]) : null;
+      if (stored && part.partIndex === index && part.partCount > total && (openedMidImport.current || writtenSince)) {
+        // The import cut the rest into more parts than the page said when it
+        // opened (a part too large for a page, docx_progressive_import.
+        // fitted_later_parts): this view cannot read them as it counts; its
+        // changes are kept and the reopening reads them all.
+        traceDocsHandoverPart({ step: "import-parts-recut", index, count: part.partCount, held: total });
+        block("conflict");
+        return;
+      }
       if (!stored || part.partIndex !== index || part.partCount !== total) return;
       const revision = typeof part.revision === "number" ? part.revision : 0;
       // An edit of this part kept from before a reload: back in, unless the
@@ -3668,6 +3763,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
       let appended: boolean | "partial";
       if (typeof appending === "object") {
         arrivingPart.current = index;
+        arrivalEdits.current = 0;
         try {
           appended = await appending;
           // The last of its pages painted before the part is read back
@@ -3682,6 +3778,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
         // none of these blocks.
         if (generation.current !== started) return;
       } else {
+        arrivalEdits.current = 0;
         appended = appending;
       }
       if (appended === "partial") {
@@ -3717,20 +3814,51 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
       if (!partsReadRight(split.parts)) { dropEarly(); return; }
       const each = split.parts[index].map((item) => JSON.stringify(item));
       const json = `[${each.join(",")}]`;
+      // What the view reads back is the part as stored only while nobody
+      // changed the document on the part's way in. A long part goes in over
+      // many tasks (`appending`, seconds on a busy machine) and its first
+      // pages take keys meanwhile: read back with those keys and taken as the
+      // stored part, they were counted as saved (no part save) and were the
+      // room's base -- base and view held them, the room did not, and its
+      
+      // R281-D14: twelve keys typed into a part of 1228 blocks as it came in,
+      // gone from the view when its room was read and in no save). Whether
+      // anybody did is not read off the blocks (the stored form and the
+      // editor's differ in what the editor fills, in tables, lists and
+      // pictures nobody touched: 108's comparison, five of six openings read
+      // as edited): it is what the editor was told to do. Every change of the
+      // document is a transaction, and the ones that are neither this part
+      // going in nor a room's merge are counted while it goes in
+      // (noteAuthoredChange). None: the reading is the stored part, as it
+      // always was. Any, wherever it fell: the part is read as one recovered
+      // from before a reload is -- the stored part (in the editor's form) is
+      // the record's and the room's base, and the part waits to be published
+      // and saved once, as after any edit in it. Switch: partArrivalEditsKeptOff.
+      const arrivalChanges = arrivalEdits.current;
+      arrivalEdits.current = 0;
+      const editedArriving = !recovered && arrivalChanges > 0 && !partArrivalEditsKeptOff();
+      const entered = editedArriving ? optionsRef.current.editorFormOf?.(stored) ?? stored : null;
+      if (editedArriving) {
+        // How many transactions, never their words.
+        traceDocsHandoverPart({ step: "part-arrival-edit", index, transactions: arrivalChanges, entered: entered!.length, readBack: split.parts[index].length });
+        console.info("[part-room] a part its member changed the document under while it came in is read as edited", { index, transactions: arrivalChanges });
+      }
+      const unsaved = recovered || editedArriving;
       records.current.set(index, {
         partId: part.partId,
         revision,
         // A recovered edit is not what the server holds: it saves again.
-        saved: recovered ? "" : json,
-        savedBlocks: recovered || each.length !== stored.length ? null : each,
+        saved: unsaved ? "" : json,
+        savedBlocks: unsaved || each.length !== stored.length ? null : each,
         baseCount: stored.length,
-        recoveredBase: recovered ? optionsRef.current.editorFormOf?.(stored) ?? null : null,
+        recoveredBase: recovered ? optionsRef.current.editorFormOf?.(stored) ?? null : editedArriving ? [...entered!] : null,
       });
       publish({ loaded: index });
       if (optionsRef.current.partRooms && !lostToConflict) {
         // The part as stored is what the room is merged against, so an edit
         // recovered from before a reload is this member's over it.
-        const base = recovered ? optionsRef.current.editorFormOf?.(stored) ?? stored : (JSON.parse(json) as unknown[]);
+        const base = recovered ? optionsRef.current.editorFormOf?.(stored) ?? stored
+          : editedArriving ? [...entered!] : (JSON.parse(json) as unknown[]);
         const live = early && rooms.current.get(index) === early ? early : null;
         if (live) {
           live.base = base;
@@ -3744,7 +3872,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
           startRoom(index, part.partId, base);
         }
       }
-      if (recovered) {
+      if (unsaved) {
         pending.current.set(index, json);
         pendingBlocks.current.set(index, each);
         scheduleSaves();
@@ -4016,7 +4144,7 @@ export function useDocumentPageParts(options: UseDocumentPagePartsOptions): Docu
   }, []);
 
   return useMemo(
-    () => ({ state: { ...state, count }, sentinelRef, prepareContent, bodyCutSaidMeant, loadThroughBlock, closingParts, publishEdits, noteViewChanged, sendPresence, noteHand, dismissRefusedText, viewHoldsStored, viewIsThisReading, refuseBlocksTwice }),
-    [bodyCutSaidMeant, closingParts, count, dismissRefusedText, loadThroughBlock, noteHand, noteViewChanged, prepareContent, publishEdits, refuseBlocksTwice, sendPresence, sentinelRef, state, viewHoldsStored, viewIsThisReading],
+    () => ({ state: { ...state, count }, bodyRoomAwaited, sentinelRef, prepareContent, bodyCutSaidMeant, loadThroughBlock, closingParts, publishEdits, noteViewChanged, noteAuthoredChange, sendPresence, noteHand, dismissRefusedText, viewHoldsStored, viewIsThisReading, refuseBlocksTwice }),
+    [bodyCutSaidMeant, bodyRoomAwaited, closingParts, count, dismissRefusedText, loadThroughBlock, noteAuthoredChange, noteHand, noteViewChanged, prepareContent, publishEdits, refuseBlocksTwice, sendPresence, sentinelRef, state, viewHoldsStored, viewIsThisReading],
   );
 }

@@ -936,7 +936,7 @@ export function slideWithNativeLayoutGraphics<S extends {
 }
 
 /** A slide's background fields, comparable (`SLIDE_BG_FIELDS`, keys sorted). */
-function slideBackgroundSignature(record: Record<string, unknown>): string {
+export function slideBackgroundSignature(record: Record<string, unknown>): string {
   const sorted = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(sorted)
@@ -991,6 +991,25 @@ export function slideWithNativeLayoutBackground<S extends {
     if (next[field] !== undefined) result[field] = JSON.parse(JSON.stringify(next[field]));
   }
   return result as unknown as S;
+}
+
+/**
+ * What a native slide with no background of its own shows: its layout's card's
+ * `slideBackground` (readings row 503), whether the slide shows it now, and its
+ * master. Null when the card is not here or was read before that row.
+ */
+export function nativeSlideLayoutBackground(
+  slide: { layoutId?: unknown; masterId?: unknown },
+  masters: readonly SlideMaster[] | undefined,
+): { fields: NonNullable<SlideMasterLayout["slideBackground"]>; shown: boolean; master: SlideMaster } | null {
+  const records = nativeSlideLayoutRecords(masters, slide.masterId, slide.layoutId);
+  const fields = records?.layout.slideBackground;
+  if (!records || !fields) return null;
+  return {
+    fields,
+    shown: slideBackgroundSignature(slide as unknown as Record<string, unknown>) === slideBackgroundSignature(fields),
+    master: records.master,
+  };
 }
 
 /**

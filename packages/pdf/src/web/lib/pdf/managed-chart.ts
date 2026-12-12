@@ -211,6 +211,28 @@ export interface ManagedNativeChartPlan {
   reason?: "invalid_chart" | "duplicate_id";
 }
 
+
+
+
+
+
+
+
+
+
+
+export function managedNativeChartsToWrite(
+  records: readonly ManagedNativeChartRecord[],
+  settled: ReadonlyMap<string, ManagedNativeChartRecord>,
+): ManagedNativeChartRecord[] {
+  return records.map((record) => managedNativeChartWaits(record) ? settled.get(record.id) ?? record : record);
+}
+
+/** A chart whose picture is still to be drawn. */
+export function managedNativeChartWaits(record: ManagedNativeChartRecord): boolean {
+  return !record.deleted && record.kind !== "smartart" && !record.svg;
+}
+
 /** Every chart with a picture as page annotation rows (one still being
  * drawn waits for its picture); one the writer cannot take fails the plan. */
 export function planManagedNativeChartAnnotations(

@@ -208,7 +208,10 @@ function resizeTableFrameAxis<T extends ResizableTableFrame>(
       floored = true;
       return floor;
     }
-    return clampAxisSize(wanted) ?? MIN_TABLE_AXIS_PX;
+    
+    // grown to 8.3 became 16, and the file's rows stood taller than the
+    // frame the page said.)
+    return wanted < MIN_TABLE_AXIS_PX ? wanted : (clampAxisSize(wanted) ?? MIN_TABLE_AXIS_PX);
   });
   // Keep equal Office columns/rows equal in the web model.  The small aggregate
   // difference introduced by 0.1px display precision is closed by integer-EMU

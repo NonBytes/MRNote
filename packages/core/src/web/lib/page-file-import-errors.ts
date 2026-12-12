@@ -23,6 +23,32 @@ export function isRetryableReadingInterruption(error: unknown): boolean {
   return error.details?.retryable === true;
 }
 
+/**
+ * The code, status and details of an import job's failure (`SourceImportError`
+ * of lib/document-import/sourceUpload, recognized by its shape so the sidebar
+ * does not load the importer): the job's own error as the API recorded it. It
+ * is no ApiRequestError, so the catalogue's words for its code were never
+ * looked up and every job failure read as the generic "import failed".
+ */
+export function importJobErrorShape(
+  error: unknown,
+): { code: string; status: number; details: Record<string, unknown> } | null {
+  if (!(error instanceof Error) || error.name !== "SourceImportError") return null;
+  const candidate = error as Error & { code?: unknown; status?: unknown; details?: unknown };
+  if (typeof candidate.code !== "string" || typeof candidate.status !== "number") return null;
+  const details = candidate.details && typeof candidate.details === "object" ? (candidate.details as Record<string, unknown>) : {};
+  return { code: candidate.code, status: candidate.status, details };
+}
+
+/**
+ * An import job the server stopped for its own moment (``details.retryable``:
+ * memory or a reader run out, the storage being reconciled): the same file is
+ * offered again with Retry, as a batch's reading interruption is.
+ */
+export function isRetryableImportJobError(error: unknown): boolean {
+  return importJobErrorShape(error)?.details.retryable === true;
+}
+
 /** A refusal of a whole selection, with what decided it. */
 export class PageImportSelectionError extends Error {
   readonly code: "no_files" | "too_many_files" | "batch_too_large" | "invalid_size";

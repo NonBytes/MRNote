@@ -47,7 +47,7 @@ import {
   officeShapeEffectMenuValue,
 } from "@mrnote/core/web/lib/office-shape-effects.ts";
 import { presentationPictureSizeEmuFromCmDraft } from "@mrnote/core/web/lib/presentation-command-adapters.ts";
-import { presentationShapeEffectPatch, presentationShapeEffects } from "./presentation-shape-effects";
+import { presentationShapeEffectPatch, presentationShapeEffects } from "@mrnote/core/web/lib/presentation-shape-effects.ts";
 import { smartArtEffectsOwn3d, smartArtNodeWearsStyleBevel } from "@mrnote/core/web/lib/office-smartart/model.ts";
 import { withSmartArtLabelCameras } from "@mrnote/core/web/lib/office-smartart/member-camera.ts";
 import type {

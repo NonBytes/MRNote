@@ -243,6 +243,30 @@ export function sourceFontPlanIsReady(doc: PmNode, root: HTMLElement, wait: bool
  */
 export const LAYOUT_METRICS_FLUSH_EVENT = "mrn-layout-metrics-flush";
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+export const LAYOUT_METRICS_WHOLE_EVENT = "mrn-layout-metrics-whole";
+
+/**
+ * Dispatched on the editor root by the page ledger of a print when the kept
+ * layout it took up is let go (an overrun, a part no row named, its faces
+ * refused): the print lays the document out cold instead
+ * (DocumentPrintSurface), never from the restored pages with the kept layout
+ * gone. `detail.why` says why.
+ */
+export const PRINT_KEPT_LAYOUT_LET_GO_EVENT = "mrn-print-kept-layout-let-go";
+
 /**
  * A flush the ledger may take in steps (`detail.deadline`, performance.now()):
  * a projection that can measure part of what is waiting stops at the deadline,

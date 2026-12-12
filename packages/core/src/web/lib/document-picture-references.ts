@@ -20,6 +20,7 @@
  * drawn from the document opened last.
  */
 
+import { apiGet } from "./api";
 import { assertPageKey } from "./page-key-guard";
 import { pagePictureUrl, pictureObjectTokenSha } from "./page-picture-objects";
 import { activeMountWorkspaceId, mountWorkspaceFor } from "./workspace-mounts";
@@ -79,6 +80,7 @@ export function registerDocumentPictureReferences(
 ): void {
   assertPageKey(pageId, "document-picture-references registerDocumentPictureReferences");
   if (!pageId) return;
+  watchPicturesStillDrawn();
   const workspaceId =
     (notebookId ? mountWorkspaceFor(notebookId) : null) ?? activeMountWorkspaceId();
   const home: PictureHome = { pageId, workspaceId };
@@ -168,7 +170,278 @@ export function pendingDocumentPictureData(src: unknown): string | null {
 }
 
 /** Test seam: forget every registered page. */
+// ── pictures the server is still drawing ───────────────────────────────────
+//
+// A Word metafile drawn after its import (the API's `page_metafile_rasters`,
+// `docxLadder`) is answered, while its render has not landed, as one light grey
+// pixel (and, if LibreOffice cannot draw it, one transparent pixel): drawn at
+// the picture's own size, a grey box where the picture goes. Whatever drew the
+// `<img>` (a node view, a band, a thumbnail), its load is seen here: a picture
+// of the page-picture route that came back 1x1 is asked about
+// (`GET /pages/:id/pictures-state`) until its render lands, and then read again;
+// one that cannot be drawn is outlined and says so. A room's
+// `pagePictureReady` does not reach a document edited in part rooms, so this
+// asks. Nothing is asked of a picture that loaded at its own size.
+
+const PICTURE_ROUTE_RE = /\/api\/v1\/pages\/([^/?#]+)\/pictures\/([0-9a-f]{64})(?:\?([^#]*))?/;
+/** How long after a stand-in, and then between, the page is asked again. */
+const STILL_DRAWN_POLL_MS = [2_000, 3_000, 5_000, 8_000, 10_000] as const;
+/** Asked about for this long at most (a page whose renders stopped). */
+const STILL_DRAWN_GIVE_UP_MS = 15 * 60_000;
+/** The most pictures one read asks about (the API's own limit). */
+const STILL_DRAWN_PER_READ = 64;
+const SETTLED_LIMIT = 20_000;
+export const PICTURE_NOT_DRAWN_ATTR = "data-mrai-picture-not-drawn";
+const PICTURE_NOT_DRAWN_TITLE = "此图片无法绘制（原文件中的图片保持不变）";
+
+interface StillDrawnPage {
+  /** The route's own query (workspace, embed ticket) without `ready`. */
+  query: string;
+  readonly shas: Map<string, Set<HTMLImageElement>>;
+  timer: ReturnType<typeof setTimeout> | null;
+  round: number;
+  since: number;
+  reading: boolean;
+}
+
+const stillDrawn = new Map<string, StillDrawnPage>();
+/** `pageId:sha` of pictures answered not drawn. */
+const notDrawnPictures = new Set<string>();
+/** `pageId:sha` of pictures read again once drawn: a 1x1 picture of its own is not asked about twice. */
+const settledPictures = new Set<string>();
+let readyReads = 0;
+let watching = false;
+
+function remember(set: Set<string>, key: string): void {
+  set.delete(key);
+  if (set.size >= SETTLED_LIMIT) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
+
+function routeOf(img: HTMLImageElement): { pageId: string; sha: string; query: string } | null {
+  const match = PICTURE_ROUTE_RE.exec(img.getAttribute("src") || img.currentSrc || "");
+  if (!match) return null;
+  const query = (match[3] ?? "")
+    .split("&")
+    .filter((pair) => pair && !/^(ready|retry|nowait|thumb)=/.test(pair))
+    .join("&");
+  return { pageId: decodeURIComponent(match[1]), sha: match[2], query };
+}
+
+function markNotDrawn(img: HTMLImageElement): void {
+  if (img.getAttribute(PICTURE_NOT_DRAWN_ATTR) === "true") return;
+  img.setAttribute(PICTURE_NOT_DRAWN_ATTR, "true");
+  img.title = PICTURE_NOT_DRAWN_TITLE;
+  img.style.outline = "1px dashed #a6a6a6";
+  img.style.outlineOffset = "-1px";
+}
+
+function unmarkNotDrawn(img: HTMLImageElement): void {
+  if (img.getAttribute(PICTURE_NOT_DRAWN_ATTR) !== "true") return;
+  img.removeAttribute(PICTURE_NOT_DRAWN_ATTR);
+  if (img.title === PICTURE_NOT_DRAWN_TITLE) img.removeAttribute("title");
+  img.style.outline = "";
+  img.style.outlineOffset = "";
+}
+
+function readAgain(img: HTMLImageElement, pageId: string, sha: string): void {
+  const route = routeOf(img);
+  if (!img.isConnected || !route || route.pageId !== pageId || route.sha !== sha) return;
+  const base = `/api/v1/pages/${encodeURIComponent(pageId)}/pictures/${sha}`;
+  readyReads += 1;
+  img.src = `${base}?${route.query ? `${route.query}&` : ""}ready=${readyReads}`;
+}
+
+function scheduleStillDrawn(pageId: string, page: StillDrawnPage): void {
+  if (page.timer !== null || page.reading) return;
+  const delay = STILL_DRAWN_POLL_MS[Math.min(page.round, STILL_DRAWN_POLL_MS.length - 1)];
+  page.timer = setTimeout(() => {
+    page.timer = null;
+    void readStillDrawn(pageId, page);
+  }, delay);
+}
+
+async function readStillDrawn(pageId: string, page: StillDrawnPage): Promise<void> {
+  for (const [sha, imgs] of page.shas) {
+    for (const img of imgs) if (!img.isConnected) imgs.delete(img);
+    if (imgs.size === 0) page.shas.delete(sha);
+  }
+  if (page.shas.size === 0 || Date.now() - page.since > STILL_DRAWN_GIVE_UP_MS) {
+    stillDrawn.delete(pageId);
+    return;
+  }
+  const asked = [...page.shas.keys()].slice(0, STILL_DRAWN_PER_READ);
+  const query = [page.query, ...asked.map((sha) => `sha=${sha}`)].filter(Boolean).join("&");
+  page.reading = true;
+  let answer: { pending?: unknown; notDrawn?: unknown } | null = null;
+  try {
+    answer = await apiGet<{ pending?: unknown; notDrawn?: unknown }>(
+      `/api/v1/pages/${encodeURIComponent(pageId)}/pictures-state?${query}`,
+      { cache: "no-store" },
+    );
+  } catch {
+    answer = null;
+  } finally {
+    page.reading = false;
+  }
+  page.round += 1;
+  if (answer && Array.isArray(answer.pending)) {
+    const pending = new Set(answer.pending.filter((sha): sha is string => typeof sha === "string"));
+    const notDrawn = new Set(
+      (Array.isArray(answer.notDrawn) ? answer.notDrawn : []).filter((sha): sha is string => typeof sha === "string"),
+    );
+    for (const sha of asked) {
+      if (pending.has(sha)) continue;
+      const imgs = page.shas.get(sha);
+      page.shas.delete(sha);
+      if (!imgs) continue;
+      const key = `${pageId}:${sha}`;
+      if (notDrawn.has(sha)) {
+        remember(notDrawnPictures, key);
+        for (const img of imgs) markNotDrawn(img);
+      } else {
+        remember(settledPictures, key);
+        for (const img of imgs) readAgain(img, pageId, sha);
+      }
+    }
+  }
+  if (page.shas.size === 0) {
+    if (stillDrawn.get(pageId) === page) stillDrawn.delete(pageId);
+    return;
+  }
+  scheduleStillDrawn(pageId, page);
+}
+
+function onPictureLoaded(event: Event): void {
+  const img = event.target;
+  if (typeof HTMLImageElement === "undefined" || !(img instanceof HTMLImageElement)) return;
+  const route = routeOf(img);
+  // A Word page's picture only (a deck says what it did not draw itself).
+  if (!route || !homes.has(route.sha)) return;
+  const key = `${route.pageId}:${route.sha}`;
+  if (img.naturalWidth !== 1 || img.naturalHeight !== 1) {
+    unmarkNotDrawn(img);
+    return;
+  }
+  if (notDrawnPictures.has(key)) {
+    markNotDrawn(img);
+    return;
+  }
+  if (settledPictures.has(key)) return;
+  let page = stillDrawn.get(route.pageId);
+  if (!page) {
+    page = { query: route.query, shas: new Map(), timer: null, round: 0, since: Date.now(), reading: false };
+    stillDrawn.set(route.pageId, page);
+  }
+  const imgs = page.shas.get(route.sha) ?? new Set<HTMLImageElement>();
+  imgs.add(img);
+  page.shas.set(route.sha, imgs);
+  scheduleStillDrawn(route.pageId, page);
+}
+
+/** The page-picture route's stand-ins are watched (once; a Word page registering its pictures starts it). */
+export function watchPicturesStillDrawn(): void {
+  if (watching || typeof document === "undefined") return;
+  watching = true;
+  // `load` does not bubble: seen on its way down.
+  document.addEventListener("load", onPictureLoaded, true);
+}
+
+/** A print's wait for the page's renders gives up when none lands for this long. */
+const PRINT_DRAWN_STALL_MS = 120_000;
+const PRINT_DRAWN_POLL_MS = 2_000;
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * Before a print of `root` (a print window's copy of a Word page): every
+ * picture the server is still drawing for the pages its pictures come from
+ * (`GET /pages/:id/pictures-state?whole=1`), waited for, `onProgress` told how
+ * many are left; then each picture of `root` answered as a stand-in is read
+ * again. "stalled": none landed for two minutes (the print then refuses,
+ * visibly, rather than print grey boxes). Nothing is asked of a page whose
+ * pictures all loaded at their own size.
+ */
+/** Whether `root` holds a picture of a Word page (the print asks after those only). */
+export function holdsDocumentPictures(root: ParentNode): boolean {
+  for (const img of Array.from(root.querySelectorAll("img")) as HTMLImageElement[]) {
+    const route = routeOf(img);
+    if (route && homes.has(route.sha)) return true;
+  }
+  return false;
+}
+
+export async function documentPicturesDrawnForPrint(
+  root: ParentNode,
+  options: { signal?: AbortSignal; onProgress?: (left: number) => void } = {},
+): Promise<"drawn" | "stalled" | "aborted"> {
+  const imgs = Array.from(root.querySelectorAll("img")) as HTMLImageElement[];
+  const pages = new Map<string, string>();
+  for (const img of imgs) {
+    const route = routeOf(img);
+    if (route && homes.has(route.sha) && !pages.has(route.pageId)) pages.set(route.pageId, route.query);
+  }
+  for (const [pageId, query] of pages) {
+    let first = true;
+    let left = Number.POSITIVE_INFINITY;
+    let since = Date.now();
+    for (;;) {
+      if (options.signal?.aborted) return "aborted";
+      let answer: { pendingCount?: unknown } | null = null;
+      try {
+        answer = await apiGet<{ pendingCount?: unknown }>(
+          `/api/v1/pages/${encodeURIComponent(pageId)}/pictures-state?${[query, "whole=1", first ? "begin=1" : ""].filter(Boolean).join("&")}`,
+          { cache: "no-store" },
+        );
+      } catch {
+        answer = null;
+      }
+      first = false;
+      const count = typeof answer?.pendingCount === "number" ? answer.pendingCount : null;
+      if (count === 0) break;
+      if (count !== null) {
+        if (count < left) since = Date.now();
+        left = count;
+        options.onProgress?.(count);
+      }
+      if (Date.now() - since > PRINT_DRAWN_STALL_MS) return "stalled";
+      await abortableDelay(PRINT_DRAWN_POLL_MS, options.signal);
+    }
+  }
+  if (options.signal?.aborted) return "aborted";
+  for (const img of imgs) {
+    const route = routeOf(img);
+    if (!route || !homes.has(route.sha)) continue;
+    if (img.complete && img.naturalWidth === 1 && img.naturalHeight === 1) {
+      remember(settledPictures, `${route.pageId}:${route.sha}`);
+      readAgain(img, route.pageId, route.sha);
+    }
+  }
+  return "drawn";
+}
+
 export function resetDocumentPictureReferencesForTests(): void {
+  for (const page of stillDrawn.values()) if (page.timer !== null) clearTimeout(page.timer);
+  stillDrawn.clear();
+  notDrawnPictures.clear();
+  settledPictures.clear();
+  readyReads = 0;
+  if (watching && typeof document !== "undefined") document.removeEventListener("load", onPictureLoaded, true);
+  watching = false;
   pendingPictures.clear();
   homes.clear();
   lastHome = null;

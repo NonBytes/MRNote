@@ -69,7 +69,10 @@ const COLLABORATIVE_DOCUMENT_ATTR_KEYS = Object.freeze(
 
 
 
-export const ROOM_STATED_DOCUMENT_ATTRS: ReadonlySet<string> = new Set(["documentDates", "reviewAllResolved"]);
+
+// open carries a key it does not know, so documentDates and reviewAllResolved
+// are written as every other attribute is.
+export const ROOM_STATED_DOCUMENT_ATTRS: ReadonlySet<string> = new Set<string>();
 
 export function isRoomStatedDocumentAttr(key: string): boolean {
   return ROOM_STATED_DOCUMENT_ATTRS.has(key);

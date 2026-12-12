@@ -469,7 +469,7 @@ export function normalizeParagraphIndentEmu(
 
 const NATIVE_BULLET_HEX = /^#[0-9a-fA-F]{6}$/;
 /** The page validator's bound (`MAX_PRESENTATION_PICTURE_BULLET_CHARS`). */
-const MAX_PICTURE_BULLET_CHARS = 180_000;
+export const MAX_PICTURE_BULLET_CHARS = 180_000;
 
 function boundedMarkerString(
   value: unknown,

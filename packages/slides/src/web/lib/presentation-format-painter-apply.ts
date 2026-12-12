@@ -24,14 +24,25 @@ import type {
 import {
   FORMAT_PAINTER_BODY_BLOCK_KEYS,
   FORMAT_PAINTER_BODY_STYLE_KEYS,
+  FORMAT_PAINTER_SPACING_KEYS,
+  SHAPE_FILL_LOOK_KEYS,
   tableWithPaintedLook,
   type FormatPainterBodySnapshot,
+  type FormatPainterSpacing,
   type FormatPaintPlan,
 } from "@mrnote/core/web/lib/presentation-format-painter.ts";
-import { applyRunFormat, normalizeRuns, runsFromText, textFromRuns, type RunStyle } from "@mrnote/core/web/lib/presentation-point-runs.ts";
-import { pictureBorderIsOpaque } from "@mrnote/core/web/lib/presentation-picture-effects.ts";
-import { presentationBlockWithFontColor, presentationBlockWithoutFlatTextFills } from "@mrnote/core/web/lib/presentation-run-text-paint.ts";
+import type { MasterTextStyleLevelKey, SlideMaster } from "@mrnote/core/web/lib/presentation-master.ts";
+import { applyRunFormat, normalizeRuns, runsFromText, textFromRuns, type RunStyle, type TextRun } from "@mrnote/core/web/lib/presentation-point-runs.ts";
+import { isPresentationOleObjectPreview, pictureBorderIsOpaque } from "@mrnote/core/web/lib/presentation-picture-effects.ts";
+import {
+  presentationBlockWithFontColor,
+  presentationBlockWithoutFlatTextFills,
+  presentationBlockWithText3d,
+} from "@mrnote/core/web/lib/presentation-run-text-paint.ts";
 import { shapeBlockWithPatch } from "@mrnote/core/web/lib/presentation-shape-buttons.ts";
+import { isPresentationConnectorShapeKind } from "@mrnote/core/web/lib/presentation-shapes.ts";
+import { DEFAULT_PRESENTATION_TEXT_INSETS } from "./presentation-text-insets";
+import { presentationBlockWithPaintedBindings } from "@mrnote/core/web/lib/presentation-theme-color-binding.ts";
 import {
   flatRunsFromParagraphs,
   normalizeParagraphsWithRuns,
@@ -71,6 +82,64 @@ function withPaintedLevelOne(block: PresentationTextBlock, plan: FormatPaintPlan
   return { ...block, source: { ...record, nativeLevelStyles: ladder } } as PresentationTextBlock;
 }
 
+/** Bold and Italic as a master says them of its titles and its body's first level: its file's styles, and the Slide
+ * Master pane's boxes and command over them (`theme`). */
+const MASTER_LEVEL_FLAGS = [["bold", "titleBold", "bodyBold"], ["italic", "titleItalic", "bodyItalic"]] as const;
+
+/**
+ * `block`, a title or body, with each run that leaves Bold or Italic to its
+ * level and states neither saying what its master's level gives it: the page
+ * says nothing on the run and draws the master's. The painter copies what the
+ * words wear and takes off what the target's wear, so both ends are read this
+ * way. The block itself when its level gives neither.
+ */
+export function blockWordsUnderMaster<B>(block: B, master: SlideMaster | undefined): B {
+  const record = block as { placeholderType?: unknown; runs?: unknown; paragraphs?: unknown } | null | undefined;
+  const type = record?.placeholderType;
+  const kind = type === "title" || type === "ctrTitle" ? "title" : type === "body" || type === "obj" || type === "subTitle" ? "body" : null;
+  if (!record || !kind || !master) return block;
+  let changed = false;
+  const runsAt = (runs: unknown, level: number): unknown => {
+    const given = master.textStyleLevels?.[kind]?.[String(level + 1) as MasterTextStyleLevelKey];
+    const on = MASTER_LEVEL_FLAGS.filter(([flag, title, body]) =>
+      given?.[flag] === true || (level === 0 && (master.theme as Record<string, unknown> | undefined)?.[kind === "title" ? title : body] === true),
+    ).map(([flag]) => flag);
+    if (on.length === 0 || !Array.isArray(runs)) return runs;
+    return runs.map((run: { style?: RunStyle }) => {
+      const inherited = run?.style?.inheritedKeys as readonly string[] | undefined;
+      const flags = on.filter((flag) => inherited?.includes(flag) && run.style?.[flag] === undefined);
+      if (flags.length === 0) return run;
+      changed = true;
+      return { ...run, style: { ...run.style, ...Object.fromEntries(flags.map((flag) => [flag, true])) } };
+    });
+  };
+  const paragraphs = Array.isArray(record.paragraphs)
+    ? record.paragraphs.map((row: { level?: unknown; runs?: unknown }) => ({ ...row, ...(row.runs ? { runs: runsAt(row.runs, typeof row.level === "number" ? row.level : 0) } : {}) }))
+    : record.paragraphs;
+  const runs = runsAt(record.runs, 0);
+  return changed ? ({ ...record, ...(paragraphs ? { paragraphs } : {}), ...(runs ? { runs } : {}) } as B) : block;
+}
+
+
+
+
+
+
+
+
+
+function runsInPaint(runs: readonly TextRun[], length: number, patch: Partial<RunStyle>): TextRun[] | undefined {
+  const painted = normalizeRuns(applyRunFormat(runs, 0, length, patch));
+  const off = (["bold", "italic"] as const).filter(
+    (flag) =>
+      flag in patch && patch[flag] === undefined && !patch.inheritedKeys &&
+      runs.some((run) => run.style?.[flag] === true && run.style.inheritedKeys?.includes(flag)),
+  );
+  return off.length === 0
+    ? painted
+    : painted?.map((run) => ({ ...run, style: { ...run.style, ...Object.fromEntries(off.map((flag) => [flag, false])) } }));
+}
+
 /** The block text style and a uniform run style over the whole text. */
 function paintWholeText(textBlock: PresentationTextBlock, plan: FormatPaintPlan): PresentationTextBlock {
   let merged: PresentationTextBlock = withPaintedLevelOne(textBlock, plan);
@@ -99,7 +168,7 @@ function paintWholeText(textBlock: PresentationTextBlock, plan: FormatPaintPlan)
   if (paragraphs && ownsParagraphRichLayout(paragraphs)) {
     const nextParagraphs = paragraphs.map((paragraph) => {
       const baseRuns = paragraph.runs?.length ? [...paragraph.runs] : runsFromText(paragraph.text);
-      const normalized = normalizeRuns(applyRunFormat(baseRuns, 0, paragraph.text.length, patch));
+      const normalized = runsInPaint(baseRuns, paragraph.text.length, patch);
       const nextParagraph: SlideParagraphWithRuns = { ...paragraph };
       if (normalized) nextParagraph.runs = normalized;
       return nextParagraph;
@@ -116,7 +185,7 @@ function paintWholeText(textBlock: PresentationTextBlock, plan: FormatPaintPlan)
     return painted;
   }
   const baseRuns = normalizeRuns(merged.runs) ?? runsFromText(merged.text);
-  const normalized = normalizeRuns(applyRunFormat(baseRuns, 0, merged.text.length, patch));
+  const normalized = runsInPaint(baseRuns, merged.text.length, patch);
   const withRuns: PresentationTextBlock = {
     ...merged,
     text: normalized ? textFromRuns(normalized) : merged.text,
@@ -129,19 +198,53 @@ function paintWholeText(textBlock: PresentationTextBlock, plan: FormatPaintPlan)
 /**
  * `block` with `plan` painted onto the whole of it. Families the block's kind
  * cannot take are skipped (the plan already holds only applicable ones). The
- * block itself when nothing changes.
+ * block itself when nothing changes. ``master``: the target's slide's, whose
+ * levels its words follow (`blockWordsUnderMaster`).
  */
-export function paintPresentationBlockFormat(block: PresentationBlock, plan: FormatPaintPlan): PresentationBlock {
-  let next: PresentationBlock = block;
+export function paintPresentationBlockFormat(block: PresentationBlock, plan: FormatPaintPlan, master?: SlideMaster): PresentationBlock {
+  let next: PresentationBlock = plan.runStylePatch ? blockWordsUnderMaster(block, master) : block;
   // Shape visual style (fill / gradient / outline / shadow).
-  if (plan.shapePatch && block.type === "shape") {
+  if (plan.shapePatch && next.type === "shape") {
+    const shapePatch = { ...plan.shapePatch } as Record<string, unknown>;
+    const target = block as unknown as Record<string, unknown>;
+    if (shapePatch.shadow === false && target.shadow !== true && !target.shapeShadow) {
+      // A source with no shadow paints the target's shadow away (PPT-B200);
+      // a target with none has nothing to take away. Stated anyway, "no
+      // shadow" was a key the file has no way to say beside nothing, and the
+      
+      
+      // rebuilt from the page).
+      delete shapePatch.shadow;
+    }
+    if (typeof target.shape === "string" && isPresentationConnectorShapeKind(target.shape)) {
+      // A line has no inside: a filled shape painted onto a connector gives it
+      // its outline and effects only. A fill left on it was drawn by nothing
+      
+      // shp35: a gradient rectangle painted onto a straight connector).
+      for (const key of ["fill", ...SHAPE_FILL_LOOK_KEYS]) delete shapePatch[key];
+    }
     next = shapeBlockWithPatch(
-      block as PresentationShapeBlock,
-      plan.shapePatch as Partial<PresentationShapeBlock>,
+      next as PresentationShapeBlock,
+      shapePatch as Partial<PresentationShapeBlock>,
     ) as unknown as PresentationBlock;
+    // A theme colour the target was bound to no longer names a fill or line
+    // the source painted over it: a fill painted away to none kept its
+    // Accent 5 binding, which the file then had no way to state beside no
+    
+    // themeColors.fill, the shape rebuilt from the page). A colour that is
+    // still the one it was bound to keeps the binding. What the source had
+    // from the theme the target has from it too, as PowerPoint's painter
+    // copies the source's `a:schemeClr`.
+    next = presentationBlockWithPaintedBindings(block, next, plan.shapeThemeColors);
   }
   // Image visual style (shadow / border / corner radius).
-  if (plan.imagePatch && block.type === "image") {
+  // An OLE object's cached preview takes no picture format: the page writes
+  // only its frame, and a painted shadow or border addresses `p:pic` children
+  
+  // painted shadow: image_effect_not_patchable, the save recovered and the
+  // download was rebuilt from the page). Picture Styles, Effects and Crop
+  // already stand on this (`isPresentationOleObjectPreview`).
+  if (plan.imagePatch && block.type === "image" && !isPresentationOleObjectPreview(block)) {
     const patch: Record<string, unknown> = { ...plan.imagePatch };
     // A line the file states in a form the page cannot stays the file's.
     if (pictureBorderIsOpaque(block)) for (const key of ["borderColor", "borderWidth", "borderStyle", "borderCompound", "borderJoin"]) delete patch[key];
@@ -179,6 +282,9 @@ export function paintPresentationBlockFormat(block: PresentationBlock, plan: For
       if (!runPatch.textPaint) next = presentationBlockWithoutFlatTextFills(next);
     }
   }
+  if (plan.spacingPatch && (block.type === "text" || (block.type === "shape" && typeof block.text === "string"))) {
+    next = withPaintedSpacing(next, plan.spacingPatch);
+  }
   // The source's whole text frame (`a:bodyPr`), the target's own taken off
   // first: what the source does not state the target no longer states either
   // (truth c62bodypr B3: its vertical text and three columns went).
@@ -186,6 +292,46 @@ export function paintPresentationBlockFormat(block: PresentationBlock, plan: For
     next = withPaintedBody(next, plan.bodyPatch);
   }
   return next;
+}
+
+/**
+ * ``block`` in the source's Line Spacing and Spacing Before / After: the box
+ * says them and no paragraph says its own, as PowerPoint's painter writes one
+ * spacing on every paragraph (truth c64painter P4).
+ */
+function withPaintedSpacing(block: PresentationBlock, spacing: FormatPainterSpacing): PresentationBlock {
+  const next = { ...(block as unknown as Record<string, unknown>) };
+  const keys = FORMAT_PAINTER_SPACING_KEYS.filter((key) => spacing[key] !== undefined);
+  next.style = {
+    ...((next.style && typeof next.style === "object" && !Array.isArray(next.style) ? next.style : {}) as Record<string, unknown>),
+    ...Object.fromEntries(keys.map((key) => [key, spacing[key]])),
+  };
+  // A read page may state a text box's spacing on the block: the style's now.
+  for (const key of keys) delete next[key];
+  const exactly = spacing.lineSpacingPoints;
+  if (Array.isArray(next.paragraphs)) {
+    next.paragraphs = next.paragraphs.map((paragraph: unknown) => {
+      if (!paragraph || typeof paragraph !== "object") return paragraph;
+      const row = { ...(paragraph as Record<string, unknown>) };
+      for (const key of keys) delete row[key];
+      if (exactly !== undefined) {
+        delete row.lineSpacing;
+        row.lineSpacingPoints = exactly;
+        const blocked = Array.isArray(row.spacingFallbackBlocked) ? row.spacingFallbackBlocked.filter((key) => key !== "lineSpacing") : [];
+        row.spacingFallbackBlocked = ["lineSpacing", ...blocked];
+      } else if (keys.includes("lineSpacing")) {
+        // A row's Line Spacing > Exactly is its line spacing too: kept, the
+        // painted words stood 2.67 pt apart under a source at single spacing
+        
+        delete row.lineSpacingPoints;
+        const blocked = Array.isArray(row.spacingFallbackBlocked) ? row.spacingFallbackBlocked.filter((key) => key !== "lineSpacing") : [];
+        if (blocked.length > 0) row.spacingFallbackBlocked = blocked;
+        else delete row.spacingFallbackBlocked;
+      }
+      return row;
+    });
+  }
+  return next as unknown as PresentationBlock;
 }
 
 /**
@@ -197,10 +343,14 @@ export function paintPresentationBlockFormat(block: PresentationBlock, plan: For
  * change to the target's frame stays its own: the save lays it over the copy.
  */
 export function withPaintedBody(block: PresentationBlock, body: FormatPainterBodySnapshot): PresentationBlock {
+  const record = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  const hasShapeInFile = (candidate: Record<string, unknown>) => typeof record(candidate.source)?.shapeId === "string";
   const next = { ...(block as unknown as Record<string, unknown>) };
   const style = {
     ...((next.style && typeof next.style === "object" && !Array.isArray(next.style) ? next.style : {}) as Record<string, unknown>),
   };
+  const saidEdgeSpacing = next.spaceFirstLastPara !== undefined || style.spaceFirstLastPara !== undefined;
   for (const key of FORMAT_PAINTER_BODY_BLOCK_KEYS) delete next[key];
   for (const key of FORMAT_PAINTER_BODY_STYLE_KEYS) {
     delete style[key];
@@ -209,6 +359,36 @@ export function withPaintedBody(block: PresentationBlock, body: FormatPainterBod
   }
   for (const [key, value] of Object.entries(body.block)) next[key] = JSON.parse(JSON.stringify(value));
   for (const [key, value] of Object.entries(body.style)) style[key] = JSON.parse(JSON.stringify(value));
+  if (body.madeHere === "shape" && style.verticalAlign === undefined && (next.type === "text" || hasShapeInFile(next))) {
+    // A shape drawn here centres its words, and its file says so.
+    style.verticalAlign = "middle";
+  }
+  if (typeof next.placeholderType === "string" && next.placeholderType) {
+    // What the source does not say a placeholder takes from its layout again,
+    // as PowerPoint leaves it: the source's `a:bodyPr` replaces the target's
+    // whole, what it does not state gone from it (truth c62bodypr B3), and it
+    // carries only what the source or its own chain states (c64painter P4).
+    // Left unsaid on the page the title was drawn at the top with the file
+    
+    // shp2). Without the layout's reading, the target keeps what it had.
+    const layout = record(record(next.source)?.layoutStyle);
+    const before = record((block as { style?: unknown }).style);
+    const anchor = layout ? layout.verticalAlign : (before?.verticalAlign ?? (block as { verticalAlign?: unknown }).verticalAlign);
+    const insets = layout ? layout.textInsets : (block as { textInsets?: unknown }).textInsets;
+    if (style.verticalAlign === undefined && anchor !== undefined) style.verticalAlign = anchor;
+    if (next.textInsets === undefined && insets !== undefined) next.textInsets = JSON.parse(JSON.stringify(insets));
+  } else if (next.type === "shape") {
+    // A source that states no anchor is anchored at the top (DrawingML's
+    // default); a shape whose label states none draws it in the middle, so the
+    
+    // text box made here, and with its margins.
+    if (style.verticalAlign === undefined && (body.from || body.madeHere === "text")) style.verticalAlign = "top";
+    if (next.textInsets === undefined && body.madeHere === "text") next.textInsets = { ...DEFAULT_PRESENTATION_TEXT_INSETS };
+  }
+  // Likewise whether the first row's Spacing Before is drawn at the top of the
+  // box: the import says it wherever a row has one, false where the frame
+  
+  if (saidEdgeSpacing && body.from && style.spaceFirstLastPara === undefined) style.spaceFirstLastPara = false;
   next.style = style;
   const source = next.source && typeof next.source === "object" ? { ...(next.source as Record<string, unknown>) } : null;
   if (source) {
@@ -224,5 +404,11 @@ export function withPaintedBody(block: PresentationBlock, body: FormatPainterBod
     }
     next.source = source;
   }
-  return next as unknown as PresentationBlock;
+  // The words' 3-D is the frame's too (`a:bodyPr`'s own `a:scene3d` and
+  // `a:sp3d`): it goes with the frame it is replaced with, as the file writes
+  // it, and the source's comes. Kept on the words, a bevelled word stayed
+  
+  // sld262 shp17). Inferred from the body being replaced whole (truth
+  // c62bodypr B3, W1-W3: its warp and autofit children are), not measured.
+  return presentationBlockWithText3d(next as unknown as PresentationBlock, body.text3d);
 }

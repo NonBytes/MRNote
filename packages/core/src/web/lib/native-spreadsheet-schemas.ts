@@ -16,6 +16,7 @@ import { MAX_CHART_POINTS_PER_SERIES, MAX_CHART_SERIES } from "./office-charts/c
 import { presentationDeckReceiptTokenKey } from "./presentation-deck-receipts";
 import { nativeRowPixelPairMatches, normalizeNativeGrid } from "./spreadsheet/native-typography";
 import { normalizeOfficeTextPaint } from "./office-text-paint";
+import { PRESENTATION_UNDERLINE_STYLES } from "./presentation-text-decoration";
 import { normalizeOfficePictureEffects } from "./office-picture-effects";
 import { officePictureStyle } from "./office-picture-styles/catalog";
 import { normalizeSpreadsheetChartFormat, type SpreadsheetChartFormat } from "./spreadsheet/chart-format";
@@ -2969,6 +2970,8 @@ export const spreadsheetSheetSchema = z
               // The rule's own formula (another program's, testing a cell
               // away from the one it paints), which Excel evaluates.
               formula: z.string().min(1).max(1_000).optional(),
+              
+              noFormula: z.literal(true).optional(),
               operator: z.enum([
                 "contains",
                 "notContains",
@@ -4169,9 +4172,12 @@ export const presentationRunsSchemaWithin = (maxTextLength: number) => z
             bold: z.boolean().optional(),
             italic: z.boolean().optional(),
             underline: z.boolean().optional(),
-            // Display formats an imported run carries: a double underline
-            // (`a:rPr@u="dbl"`, PPT-B363) and capitals (`a:rPr@cap`, PPT-B362).
-            underlineStyle: z.literal("double").optional(),
+            // An underline's kind beyond the single line (`a:rPr@u`, PPT-B363):
+            // every kind the import reads and the Font dialog sets. Held to
+            // "double" alone, one heavy or dotted underline refused the whole
+            
+            // (`a:rPr@cap`, PPT-B362).
+            underlineStyle: z.enum(PRESENTATION_UNDERLINE_STYLES).optional(),
             caps: z.enum(["all", "small"]).optional(),
             strike: z.boolean().optional(),
             // Baseline shifts (PowerPoint parity), mutually exclusive at the

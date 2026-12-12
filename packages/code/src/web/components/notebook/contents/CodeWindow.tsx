@@ -14424,6 +14424,7 @@ export default function CodeWindow({
   // needs).
   const sourceExportBasename = codeWorkspaceBasename(sourceFileLabel);
   const sourceExportBadge = sourceExportBasename.includes(".")
+    // capability:label-only -- the badge's text, not an edit gate
     ? (sourceExportBasename.split(".").pop() || "txt").toUpperCase()
     : "TXT";
   const outputExportBadge =

@@ -41,6 +41,18 @@ import {
   subscribeWhiteboardTools,
   subscribeSubpages,
   takeBoardCreates,
+  announceBoardPickedPicture,
+  announceBoardPickedPictures,
+  announceBoardPickedWords,
+  boardGhosts,
+  dropBoardGhost,
+  placeBoardGhost,
+  subscribeBoardGhosts,
+  provideBoardNodes,
+  subscribeBoardNodeResults,
+  takeBoardNodeResults,
+  type BoardPickedPicture,
+  type BoardNodeInput,
   takeSubpages,
   takePlacements,
   whiteboardToolsOpen,
@@ -334,6 +346,98 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
   // (the room reads the layer's root and the ids moving here when frames come, never while rendering)
   const [room] = useState(() => new BoardRoom(store, { root: rootRef, moving: movingRef }));
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
+  // the one picture selected, for what is made from a picture (mrlab «画布创作»); `order` changes with the board
+  /** A picture as a node (mrlab «画布创作»): how it was made, what the board's connectors bring into it now, and the
+   *  AI-made things they lead on to. Null for what is no picture. */
+  const nodeOf = useCallback(
+    (id: string): BoardPickedPicture | null => {
+      const element = store.get(id);
+      const attachment = element && (element.kind === "image" || isPictureBlock(element)) && typeof element.data.attachment === "string" ? element.data.attachment : "";
+      const recipe = element && element.kind === "image" && element.data.recipe && typeof element.data.recipe === "object" ? (element.data.recipe as Record<string, unknown>) : null;
+      // a picture, or a generator that has not been run yet (how it is to be made, and no picture)
+      if (!element || (!attachment && !recipe)) return null;
+      const inputs: BoardNodeInput[] = [];
+      const outputs: string[] = [];
+      for (const wireId of store.order()) {
+        const wire = wireOf(store.get(wireId));
+        if (!wire) continue;
+        const from = (wire.data.from ?? {}) as { element?: unknown };
+        const to = (wire.data.to ?? {}) as { element?: unknown };
+        if (to.element === id && typeof from.element === "string") {
+          const source = store.get(from.element);
+          if (!source) continue;
+          const file = (source.kind === "image" || isPictureBlock(source)) && typeof source.data.attachment === "string" ? source.data.attachment : "";
+          if (file) inputs.push({ kind: "picture", id: source.id, attachment: file });
+          else {
+            // its words: as kept, else as drawn (a deck text box keeps them in its block)
+            const text = (textFromDoc(source.data.doc) || document.querySelector<HTMLElement>(`[data-board-id="${CSS.escape(source.id)}"]`)?.innerText || "").trim();
+            if (text) inputs.push({ kind: "words", id: source.id, text: text.slice(0, 2000) });
+          }
+        } else if (from.element === id && typeof to.element === "string" && store.get(to.element)?.data.recipe) outputs.push(to.element);
+      }
+      const natural = element.data.natural as { w?: unknown; h?: unknown } | undefined;
+      return {
+        id: element.id, attachment, video: typeof element.data.video === "string" ? element.data.video : null, recipe, inputs, outputs,
+        xywh: [element.xywh[0], element.xywh[1], element.xywh[2], element.xywh[3]],
+        natural: natural && typeof natural.w === "number" && typeof natural.h === "number" ? { w: natural.w, h: natural.h } : null,
+      };
+    },
+    [store],
+  );
+  useEffect(() => {
+    announceBoardPickedPicture(selection.size === 1 ? nodeOf([...selection][0]!) : null);
+    // and every picture of a selection that is pictures only (a picture drawn from several)
+    const pictures = [...selection].map((id) => nodeOf(id));
+    // things with words among them (notes, text boxes) are asked in too: the pictures and the words apart
+    const words = [...selection].map((id) => {
+      const element = store.get(id);
+      if (!element || nodeOf(id) || isWire(element)) return null;
+      const text = (textFromDoc(element.data.doc) || document.querySelector<HTMLElement>(`[data-board-id="${CSS.escape(id)}"]`)?.innerText || "").trim();
+      return text ? { id, text: text.slice(0, 2000) } : null;
+    });
+    // (a generator not yet run has no picture to work from: with one in the selection nothing is offered)
+    const usable = pictures.every((picture, index) => (picture ? Boolean(picture.attachment) : Boolean(words[index])));
+    announceBoardPickedPictures(usable ? (pictures.filter(Boolean) as BoardPickedPicture[]) : []);
+    announceBoardPickedWords(usable ? words.flatMap((each) => (each ? [each] : [])) : []);
+  }, [nodeOf, order, selection, store]);
+  useEffect(() => {
+    provideBoardNodes(nodeOf);
+    return () => {
+      provideBoardNodes(null);
+      announceBoardPickedPicture(null);
+      announceBoardPickedPictures([]);
+      announceBoardPickedWords([]);
+    };
+  }, [nodeOf]);
+  // a node made again: its picture (and video) changed where it stands, one undo step
+  useEffect(() => {
+    const take = () => {
+      takeBoardNodeResults().forEach((result) => {
+        const element = store.get(result.id);
+        if (!element || element.kind !== "image" || !store.editable) return;
+        const { video: _video, ...kept } = element.data;
+        void _video;
+        // its box takes the new picture's shape, at the width it has (a generator's frame is the shape asked for)
+        const [x, y, w] = element.xywh;
+        store.perform([{
+          op: "patch",
+          id: element.id,
+          set: {
+            ...(result.natural ? { xywh: [x, y, w, Math.max(1, Math.round((w * result.natural.h) / Math.max(1, result.natural.w)))] as XYWH } : {}),
+            data: {
+              ...kept,
+              attachment: result.attachmentId,
+              ...(result.natural ? { natural: { w: result.natural.w, h: result.natural.h } } : {}),
+              ...(result.videoAttachmentId ? { video: result.videoAttachmentId } : {}),
+              ...(result.recipe ? { recipe: result.recipe } : {}),
+            },
+          },
+        }]);
+      });
+    };
+    take();
+    return subscribeBoardNodeResults(take);
+  }, [store]);
   /** A connector's words being written (a double click on the line): where they stand. */
   const [labelEditing, setLabelEditing] = useState<{ id: string; at: { x: number; y: number } } | null>(null);
   // The tool is the page's (the canvas's dock and this layer's keys choose it: events.ts).
@@ -468,13 +572,34 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
    * A sticky note, a shape, a text box or an icon whose middle is at a client point (a press with the tool, a drop
    * from the dock; an icon picked in the gallery: the view's middle).
    */
+  /** Where a thing made from things of the board stands: to their right, under what was made from them before and
+   *  under the places kept for what is being made from them now. Null when it is made from nothing on the board. */
+  const besideSources = useCallback(
+    (sourceIds: readonly string[], width: number, height: number): XYWH | null => {
+      const sources = sourceIds.map((each) => store.get(each)).filter((each): each is BoardElement => Boolean(each));
+      if (!sources.length) return null;
+      const right = Math.max(...sources.map((each) => each.xywh[0] + each.xywh[2]));
+      const ids = new Set(sources.map((each) => each.id));
+      let under = Math.min(...sources.map((each) => each.xywh[1]));
+      for (const wireId of store.order()) {
+        const wire = wireOf(store.get(wireId));
+        const made = wire && ids.has(String((wire.data.from as { element?: unknown } | undefined)?.element ?? "")) ? store.get(String((wire.data.to as { element?: unknown } | undefined)?.element ?? "")) : undefined;
+        if (made && made.xywh[0] >= right) under = Math.max(under, made.xywh[1] + made.xywh[3] + 40);
+      }
+      for (const ghost of boardGhosts()) {
+        if (ghost.xywh && (ghost.fromElementIds ?? []).some((each) => ids.has(each))) under = Math.max(under, ghost.xywh[1] + ghost.xywh[3] + 40);
+      }
+      return [Math.round(right + 160), Math.round(under), width, height];
+    },
+    [store],
+  );
   const createAt = useCallback(
     (
       kind: "sticky" | "shape" | "text" | "icon" | "smartart" | "equation" | "image",
       clientX: number,
       clientY: number,
       type: string = shapeType,
-      extra: { iconId?: string; layoutId?: string; nodes?: readonly SmartArtTextNode[]; attachmentId?: string; natural?: { w: number; h: number }; box?: XYWH } = {},
+      extra: { iconId?: string; layoutId?: string; nodes?: readonly SmartArtTextNode[]; attachmentId?: string; natural?: { w: number; h: number }; videoAttachmentId?: string; recipe?: Readonly<Record<string, unknown>>; fromElementIds?: readonly string[]; elementId?: string; ghostId?: string; box?: XYWH } = {},
     ) => {
       if (!store.editable) return;
       if (kind === "smartart" && boardPptObjects() && !legacyViewOn() && extra.layoutId) {
@@ -525,13 +650,21 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
         return;
       }
       const at = toWorld(clientX, clientY);
-      const id = newElementId();
+      const id = extra.elementId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(extra.elementId) && !store.get(extra.elementId) ? extra.elementId : newElementId();
       const base = kind === "sticky" ? STICKY_SIZE : kind === "text" ? TEXT_SIZE : kind === "icon" ? ICON_SIZE : kind === "smartart" ? SMARTART_SIZE : kind === "equation" ? EQUATION_SIZE : kind === "image" ? pictureSize(extra.natural) : SHAPE_SIZE;
       
       const grow = extra.box ? 1 : newItemScale(frame().scale);
       const size = grow === 1 ? base : ([base[0], base[1], Math.round(base[2] * grow), Math.round(base[3] * grow)] as typeof base);
+      // made from things of the board (a picture drawn from pictures, a video from its first frame): to their right,
+      // under what was made from them before, a connector from each (the board's own lines: it is a node of them)
+      const sources = kind === "image" ? (extra.fromElementIds ?? []).map((each) => store.get(each)).filter((each): each is BoardElement => Boolean(each)) : [];
+      // the place kept for it while it was made (its ghost): there, at the ghost's width and the thing's own shape
+      const ghost = extra.ghostId ? boardGhosts().find((each) => each.id === extra.ghostId)?.xywh : undefined;
+      if (extra.ghostId) dropBoardGhost(extra.ghostId);
+      const kept: XYWH | null = ghost ? [ghost[0], ghost[1], ghost[2], extra.natural ? Math.round((ghost[2] * extra.natural.h) / Math.max(1, extra.natural.w)) : ghost[3]] : null;
+      const beside = kept ? null : besideSources(sources.map((each) => each.id), size[2], size[3]);
       // drawn out (a press and a drag): the box dragged; a click: the default size round the point
-      const xywh: XYWH = extra.box ?? [Math.round(at.x - size[2] / 2), Math.round(at.y - size[3] / 2), size[2], size[3]];
+      const xywh: XYWH = extra.box ?? kept ?? beside ?? [Math.round(at.x - size[2] / 2), Math.round(at.y - size[3] / 2), size[2], size[3]];
       const wordart = boardToolState().wordart;
       const op: BoardOp =
         kind === "sticky"
@@ -541,7 +674,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
             : kind === "icon"
               ? { op: "put", id, kind: "icon", xywh, z: topKey(), data: { icon: extra.iconId ?? "", color: "#1f2328" }, base_version: 0 }
               : kind === "image"
-                ? { op: "put", id, kind: "image", xywh, z: topKey(), data: { attachment: extra.attachmentId ?? "", ...(extra.natural ? { natural: extra.natural } : {}) }, base_version: 0 }
+                ? { op: "put", id, kind: "image", xywh, z: topKey(), data: { ...(extra.attachmentId ? { attachment: extra.attachmentId } : {}), ...(extra.natural ? { natural: extra.natural } : {}), ...(extra.videoAttachmentId ? { video: extra.videoAttachmentId } : {}), ...(extra.recipe ? { recipe: extra.recipe } : {}) }, base_version: 0 }
                 : kind === "equation"
                 ? { op: "put", id, kind: "equation", xywh, z: topKey(), data: { latex: "E = mc^2", font_size: Math.round(28 * grow) }, base_version: 0 }
                 : kind === "smartart"
@@ -557,7 +690,13 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
             };
       // made as the deck's (a shape, a text box, a picture, an icon: their blocks, by the upgrade's own rule; P0-P3)
       const made = deckMade([op], store)[0] as BoardOp;
-      store.perform([made]);
+      // each line above the last (a z key of its own), the thing made on top
+      let lineKey = made.op === "put" ? made.z : topKey();
+      const lines: BoardOp[] = sources.map((source) => {
+        lineKey = keyBetween(lineKey, null);
+        return { op: "put", id: newElementId(), kind: "connector", xywh: [0, 0, 0, 0], z: lineKey, data: { from: { element: source.id, anchor: "auto" }, to: { element: id, anchor: "auto" }, style: newConnectorStyle("curve") }, base_version: 0 };
+      });
+      store.perform(lines.length ? [made, ...wiresMade(store, lines)] : [made]);
       setSelection(new Set([id]));
       
       if (!boardToolState().locked) setTool("select");
@@ -566,8 +705,23 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
         setEditing(id);
       }
     },
-    [canvasView, frame, setTool, shapeType, store, toWorld, topKey],
+    [besideSources, canvasView, frame, setTool, shapeType, store, toWorld, topKey],
   );
+  // the places kept for things being made (mrlab «画布创作», events.ts BoardGhost): each is given its box once
+  const ghosts = useSyncExternalStore(subscribeBoardGhosts, boardGhosts, boardGhosts);
+  useEffect(() => {
+    for (const ghost of ghosts) {
+      if (ghost.xywh) continue;
+      const base = pictureSize(ghost.natural ? { w: ghost.natural.w, h: ghost.natural.h } : undefined);
+      const grow = newItemScale(frame().scale);
+      const width = Math.round(base[2] * grow);
+      const height = Math.round(base[3] * grow);
+      const view = document.querySelector<HTMLElement>("[data-testid='notebook-canvas-viewport']")?.getBoundingClientRect();
+      const at = toWorld(ghost.clientX ?? (view ? view.left + view.width / 2 : 400), ghost.clientY ?? (view ? view.top + view.height / 2 : 300));
+      const beside = besideSources(ghost.fromElementIds ?? [], width, height);
+      placeBoardGhost(ghost.id, beside ?? [Math.round(at.x - width / 2), Math.round(at.y - height / 2), width, height]);
+    }
+  }, [besideSources, frame, ghosts, toWorld]);
   /** A sticky note whose words do not fit at the smallest size grows to hold them (quietly, as a card's height). */
   const growToFit = useCallback(
     (id: string, height: number) => {
@@ -633,6 +787,11 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
           nodes: request.nodes,
           attachmentId: request.attachmentId,
           natural: request.natural ? { w: request.natural.w, h: request.natural.h } : undefined,
+          videoAttachmentId: request.videoAttachmentId,
+          recipe: request.recipe,
+          fromElementIds: request.fromElementIds,
+          elementId: request.elementId,
+          ghostId: request.ghostId,
         });
       });
     };
@@ -3643,7 +3802,9 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
       // (nor a press in the context ribbon's menus, pickers and palettes: they are portalled out of the ribbon)
       // (nor a selected line's own handles: drawn beside the items, a press on one cleared the line, its handles went
       
-      if (target?.closest?.("[data-board-id],[data-wire-handle],[data-whiteboard-toolbar],[data-pointer-menu-panel],[data-radix-popper-content-wrapper],[role='menu'],[role='listbox'],[role='dialog'],[data-testid='canvas-dock']")) return;
+      // (nor a press in a panel that acts on the selection, [data-board-keeps-selection]: the canvas studio makes a
+      
+      if (target?.closest?.("[data-board-id],[data-wire-handle],[data-whiteboard-toolbar],[data-pointer-menu-panel],[data-radix-popper-content-wrapper],[role='menu'],[role='listbox'],[role='dialog'],[data-testid='canvas-dock'],[data-board-keeps-selection]")) return;
       setSelection(new Set());
     };
     document.addEventListener("pointerdown", onDown, true);
@@ -3753,6 +3914,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
         role="group"
       >
         <div ref={guidesRef} className={styles.guides} aria-hidden="true" />
+        {ghosts.length ? <BoardGhosts ghosts={ghosts} /> : null}
         {single && editable && isWire(store.get(single)) && !linkDraft ? (
           <WireHandles
             id={single}
@@ -4892,6 +5054,14 @@ function LinkOverlay({ draft }: { draft: LinkDraft }) {
 
 /** A picture: its notebook attachment's signed address (kept until it nearly expires), filling the element's box. */
 function BoardPicture({ element }: { element: BoardElement }) {
+  // a video's first frame (mrlab «画布创作»): the picture with the video played where it is
+  if (typeof element.data.video === "string" && element.data.video) return <BoardVideo element={element} />;
+  // a generator that has not been run yet: its frame, saying what it will make
+  if (!element.data.attachment && element.data.recipe) return <BoardGenerator element={element} />;
+  return <BoardStillPicture element={element} />;
+}
+
+function BoardStillPicture({ element }: { element: BoardElement }) {
   const attachment = String(element.data.attachment ?? "");
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -4941,6 +5111,11 @@ function BoardPicture({ element }: { element: BoardElement }) {
   );
 }
 
+/** A picture that carries a video (mrlab «画布创作»), loaded with the first one drawn. */
+const BoardVideo = dynamic(() => import("@/components/mrlab/studio/BoardVideo"), { ssr: false, loading: () => null });
+const BoardGenerator = dynamic(() => import("@/components/mrlab/studio/BoardGenerator"), { ssr: false, loading: () => null });
+// the places kept for things being made (mrlab «画布创作»): loaded when there is one
+const BoardGhosts = dynamic(() => import("@/components/mrlab/studio/BoardGhosts"), { ssr: false, loading: () => null });
 /** An equation's drawing (KaTeX), loaded with the first equation. */
 const BoardEquation = dynamic(() => import("./BoardEquation"), { ssr: false, loading: () => null });
 /** The deck's own objects (CANVAS-PPT-PORT): their renderer is loaded with the first one drawn. */

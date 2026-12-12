@@ -1436,7 +1436,7 @@ export function planDataTableResize<S extends TableButtonSheet>(
     sheet: S,
     range: { r1: number; r2: number; c1: number; c2: number },
   ) => boolean,
-  options?: { defaultColumnName?: (index: number) => string },
+  options?: { defaultColumnName?: (index: number) => string; route?: "tab" },
 ): S | null {
   const outcome = planDataTableResizeOutcome(
     sheet,
@@ -1457,7 +1457,7 @@ export function planDataTableResizeOutcome<S extends TableButtonSheet>(
     sheet: S,
     range: { r1: number; r2: number; c1: number; c2: number },
   ) => boolean,
-  options?: { defaultColumnName?: (index: number) => string },
+  options?: { defaultColumnName?: (index: number) => string; route?: "tab" },
 ): DataTableResizeOutcome<S> {
   const refuse = (reason: DataTableResizeRefusal): DataTableResizeOutcome<S> => ({
     ok: false,
@@ -1899,7 +1899,30 @@ export function planDataTableResizeOutcome<S extends TableButtonSheet>(
       range.r1 >= firstDataRow &&
       range.c1 >= parsed.c1 &&
       range.c2 <= parsed.c2;
-    const grown = <R extends { range: { r1: number; c1: number; r2: number; c2: number }; areas?: Array<{ r1: number; c1: number; r2: number; c2: number }> }>(rule: R): R => {
+    // A conditional format that takes the header row with the column
+    // (C2:C6 on the table B2:D6) grows as the data rows alone do: Windows
+    // Excel 16 reads it C2:C7 once B7 is typed, and C1:C6, from above the
+    // table, as it was (xlsx-rounds night254 bl076 q254).
+    // `window.__xlsxTableGrowthHeaderAreaOff` grows the data-row areas only.
+    const headerAreas =
+      nextTable.headerRow &&
+      (globalThis as { __xlsxTableGrowthHeaderAreaOff?: unknown }).__xlsxTableGrowthHeaderAreaOff !== true;
+    // An area on the table's last rows only (C5:C6, C6:D6) stays as it was
+    // in Excel, typed or pasted under the table (bl076 q254, paste254); it
+    // grew here. `window.__xlsxTableGrowthFormatFromAnyRow` grows it again.
+    const fromAnyRow =
+      (globalThis as { __xlsxTableGrowthFormatFromAnyRow?: unknown }).__xlsxTableGrowthFormatFromAnyRow === true;
+    const growsFormat = (range: { r1: number; c1: number; r2: number; c2: number }) =>
+      (grows(range) && (fromAnyRow || range.r1 === firstDataRow)) ||
+      (headerAreas &&
+        range.r2 === lastDataRow &&
+        range.r1 === parsed.r1 &&
+        range.c1 >= parsed.c1 &&
+        range.c2 <= parsed.c2);
+    const grownBy = <R extends { range: { r1: number; c1: number; r2: number; c2: number }; areas?: Array<{ r1: number; c1: number; r2: number; c2: number }> }>(
+      rule: R,
+      grows: (range: { r1: number; c1: number; r2: number; c2: number }) => boolean,
+    ): R => {
       const areas = rule.areas?.map((area) => (grows(area) ? { ...area, r2: newLastDataRow } : area));
       if (!grows(rule.range) && !(areas && areas.some((area, index) => area !== rule.areas![index]))) return rule;
       return {
@@ -1908,12 +1931,57 @@ export function planDataTableResizeOutcome<S extends TableButtonSheet>(
         ...(areas ? { areas } : {}),
       };
     };
+    // Tab in the table's last cell adds the row as Excel inserts one: the new
+    // row takes what the last data row had. Windows Excel 16, ListRows.Add
+    // (the COM equivalent of that Tab, not the key itself; xlsx-rounds
+    // night256 bl076 q256-tab, paste256-tab), on the table B2:D6: every area
+    // that ends on the last data row reaches the new row within the table's
+    // columns, wherever it starts (C1:C6 -> C1:C7, C5:C6 -> C5:C7, C6:D6 ->
+    // C6:D7, C3:C4 C6 -> C3:C4 C6:C7); one that runs past the table's sides
+    // keeps its rectangle and takes the new row's cells as one more area
+    // (C3:E6 -> C3:E6 C7:D7); one short of the last row stays (C3:C5). Typing
+    // or pasting under the table and Resize Table judge as above (q254,
+    // paste254, q256-resize). `window.__xlsxTableTabGrowthSharedRule` judges
+    // Tab as those three.
+    const tabRoute =
+      options?.route === "tab" &&
+      (globalThis as { __xlsxTableTabGrowthSharedRule?: unknown }).__xlsxTableTabGrowthSharedRule !== true;
+    const grownByTab = <R extends { range: { r1: number; c1: number; r2: number; c2: number }; areas?: Array<{ r1: number; c1: number; r2: number; c2: number }> }>(
+      rule: R,
+    ): R => {
+      const before = rule.areas && rule.areas.length > 1 ? rule.areas : [rule.range];
+      const added: Array<{ r1: number; c1: number; r2: number; c2: number }> = [];
+      let changed = false;
+      const after = before.map((area) => {
+        if (area.r2 !== lastDataRow || area.c1 > parsed.c2 || area.c2 < parsed.c1) return area;
+        changed = true;
+        if (area.c1 >= parsed.c1 && area.c2 <= parsed.c2) return { ...area, r2: newLastDataRow };
+        added.push({
+          r1: lastDataRow + 1,
+          c1: Math.max(area.c1, parsed.c1),
+          r2: newLastDataRow,
+          c2: Math.min(area.c2, parsed.c2),
+        });
+        return area;
+      });
+      if (!changed) return rule;
+      const areas = [...after, ...added];
+      const first = areas[0];
+      if (!first) return rule;
+      const next = { ...rule, range: first } as {
+        range: { r1: number; c1: number; r2: number; c2: number };
+        areas?: Array<{ r1: number; c1: number; r2: number; c2: number }>;
+      };
+      if (areas.length > 1) next.areas = areas;
+      else delete next.areas;
+      return next as R;
+    };
     if (newLastDataRow > lastDataRow && lastDataRow >= firstDataRow) {
       if (nextSheet.validations?.length) {
-        nextSheet = { ...nextSheet, validations: nextSheet.validations.map((rule) => grown(rule as never) as typeof rule) };
+        nextSheet = { ...nextSheet, validations: nextSheet.validations.map((rule) => (tabRoute ? grownByTab(rule as never) : grownBy(rule as never, grows)) as typeof rule) };
       }
       if (nextSheet.conditionalFormats?.length) {
-        nextSheet = { ...nextSheet, conditionalFormats: nextSheet.conditionalFormats.map((rule) => grown(rule as never) as typeof rule) };
+        nextSheet = { ...nextSheet, conditionalFormats: nextSheet.conditionalFormats.map((rule) => (tabRoute ? grownByTab(rule as never) : grownBy(rule as never, growsFormat)) as typeof rule) };
       }
     }
   }

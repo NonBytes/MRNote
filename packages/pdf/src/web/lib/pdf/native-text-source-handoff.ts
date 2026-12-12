@@ -100,6 +100,69 @@ export function placePdfNativeTextSourceHandoffCanvas(canvas: HTMLCanvasElement,
   } else host.append(canvas);
 }
 
+
+
+export const PDF_NATIVE_TEXT_HANDOFF_UNCONSUMED_MS = 10_000;
+
+
+
+export const PDF_NATIVE_TEXT_HANDOFF_PASSED_MS = 8_000;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export interface PdfNativeTextSourceHandoffWatch {
+  
+
+  noteReaderSource(handoff: PdfNativeTextSourceHandoff, key: string): void;
+  /** The reader painted `pageNumber` from the source of `sourceToken`. */
+  notePagePainted(handoff: PdfNativeTextSourceHandoff, pageNumber: number, sourceToken: string | null, now: number): void;
+  retirement(handoff: PdfNativeTextSourceHandoff, root: ParentNode | null, now: number): "unconsumed" | "passed" | null;
+}
+
+export function createPdfNativeTextSourceHandoffWatch(
+  tokenOf: (byteGenerationKey: string) => string,
+): PdfNativeTextSourceHandoffWatch {
+  const seenAt = new WeakMap<PdfNativeTextSourceHandoff, number>();
+  const readAfter = new WeakMap<PdfNativeTextSourceHandoff, Set<string>>();
+  const passedAt = new WeakMap<PdfNativeTextSourceHandoff, number>();
+  return {
+    noteReaderSource(handoff, key) {
+      if (!handoff.active || key === handoff.fromUrl) return;
+      const keys = readAfter.get(handoff) ?? new Set<string>();
+      keys.add(tokenOf(key));
+      readAfter.set(handoff, keys);
+    },
+    notePagePainted(handoff, pageNumber, sourceToken, now) {
+      if (!handoff.active || sourceToken === null || pageNumber !== handoff.pageNumber || passedAt.has(handoff)) return;
+      if (sourceToken === tokenOf(handoff.url) || readAfter.get(handoff)?.has(sourceToken)) passedAt.set(handoff, now);
+    },
+    retirement(handoff, root, now) {
+      if (!handoff.active) return null;
+      const since = seenAt.get(handoff);
+      if (since === undefined) { seenAt.set(handoff, now); return null; }
+      const passed = passedAt.get(handoff);
+      if (passed !== undefined && now - passed >= PDF_NATIVE_TEXT_HANDOFF_PASSED_MS) return "passed";
+      const onPage = handoff.canvas.isConnected && Boolean(root?.contains(handoff.canvas));
+      if (!onPage && now - since >= PDF_NATIVE_TEXT_HANDOFF_UNCONSUMED_MS) return "unconsumed";
+      return null;
+    },
+  };
+}
+
 export function matchesPdfNativeTextSourceHandoff(
   handoff: PdfNativeTextSourceHandoff | null | undefined,
   source: {

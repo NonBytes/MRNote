@@ -43,6 +43,11 @@ import {
 
 
 
+
+
+
+
+
 export interface FontReplacement {
   readonly id: string;
   readonly from: string;
@@ -214,6 +219,10 @@ export function collectDeckFonts<S extends { blocks?: unknown[] }>(
   for (const slide of slides) {
     for (const block of slide.blocks ?? []) {
       visit(block);
+      const chart = chartTitleStylesOf(block);
+      for (const style of chart ? [chart.title, ...chart.axisTitles] : []) {
+        if (typeof style?.text?.fontFamily === "string") add(style.text.fontFamily);
+      }
       // A list's character formatting lives on its paragraphs' runs.
       const paragraphs = (block as { paragraphs?: unknown }).paragraphs;
       if (Array.isArray(paragraphs)) for (const paragraph of paragraphs) visit(paragraph);
@@ -298,12 +307,54 @@ function swapCarrier(carrier: unknown, from: string, to: string, literalOnly = f
   return next;
 }
 
+type ChartTitleStyle = { axis?: unknown; text?: { fontFamily?: unknown } };
+
+/** The styles of a chart's own words that name a face: its title's where it
+ * has words (one without shows the series' name, formatted by `c:txPr`), and
+ * its axis titles'. */
+function chartTitleStylesOf(block: unknown): { title?: ChartTitleStyle; axisTitles: readonly ChartTitleStyle[] } | null {
+  const chart = block && typeof block === "object" && (block as { type?: unknown }).type === "chart"
+    ? (block as { chartV2?: { title?: unknown; format?: { chartTitleStyle?: ChartTitleStyle; axisTitleStyles?: unknown } } }).chartV2
+    : undefined;
+  const format = chart?.format;
+  if (!format) return null;
+  return {
+    ...(chart.title && format.chartTitleStyle ? { title: format.chartTitleStyle } : {}),
+    axisTitles: Array.isArray(format.axisTitleStyles) ? (format.axisTitleStyles as ChartTitleStyle[]) : [],
+  };
+}
+
+/** A chart with `from` replaced by `to` on its own words, by reference when none names it. */
+function swapChartWords(block: unknown, from: string, to: string): unknown {
+  const styles = chartTitleStylesOf(block);
+  if (!styles) return block;
+  const swap = (style: ChartTitleStyle): ChartTitleStyle =>
+    typeof style.text?.fontFamily === "string" && fontIdentity(style.text.fontFamily) === fontIdentity(from)
+      ? { ...style, text: { ...style.text, fontFamily: fontName(to) } }
+      : style;
+  const title = styles.title && swap(styles.title);
+  const axisTitles = styles.axisTitles.map(swap);
+  if (title === styles.title && axisTitles.every((style, index) => style === styles.axisTitles[index])) return block;
+  const { chartV2 } = block as { chartV2: { format: Record<string, unknown> } };
+  return {
+    ...(block as object),
+    chartV2: {
+      ...chartV2,
+      format: {
+        ...chartV2.format,
+        ...(title ? { chartTitleStyle: title } : {}),
+        ...(axisTitles.length ? { axisTitleStyles: axisTitles } : {}),
+      },
+    },
+  };
+}
+
 /** One block with `from` replaced by `to`: its own style and runs, its list
  * paragraphs' runs, its table cells. `literalOnly` (a SmartArt member's
  * words): only a face the words name, not one that follows the theme.
  * Returned by reference when nothing changed. */
 function swapBlock(block: unknown, from: string, to: string, literalOnly = false): unknown {
-  let nextBlock = swapCarrier(block, from, to, literalOnly);
+  let nextBlock = swapChartWords(swapCarrier(block, from, to, literalOnly), from, to);
   // A list's character formatting lives on its paragraphs' runs, which
   // the canvas draws and saves (PPT-B085).
   const paragraphs = (block as { paragraphs?: unknown }).paragraphs;
@@ -445,13 +496,15 @@ export function replaceFontsInDeck<S extends { blocks?: unknown[] }>(
   return { slides, masters, log };
 }
 
-/** A new entry's id: unique across the windows that may append at once. */
+/** A new entry's id: unique across the windows that may append at once. `rf2-`
+ * says the entry moved the charts' own words too; a save leaves them for an
+ * entry of an earlier editor (`rf-`), as the page did. */
 export function newFontReplacementId(): string {
   const random =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  return `rf-${random}`;
+  return `rf2-${random}`;
 }
 
 /** A stored deck's log: its entries when it states the list (an empty one

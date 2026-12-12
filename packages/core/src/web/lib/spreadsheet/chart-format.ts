@@ -23,7 +23,7 @@ import {
   normalizePresentationChartAxisStyles,
   normalizePresentationChartAxisTitleStyles,
   normalizePresentationChartSeriesStyles,
-  chartPointStyleRow,
+  chartPointsWithSeriesPaint, chartPointStyleRow,
   chartRowsWithPointStyle,
   normalizePresentationChartSliceStyles,
   presentationChartAxisStylePart,
@@ -221,6 +221,8 @@ export function patchSpreadsheetChartArea(
   if (target.startsWith("series:")) {
     const seriesIndex = Number(target.slice(7));
     const items = (next.seriesStyles ?? []).filter(item => item.seriesIndex !== seriesIndex);
+    const was = next.seriesStyles?.find(item => item.seriesIndex === seriesIndex);
+    if (patch && next.sliceStyles) next.sliceStyles = chartPointsWithSeriesPaint(next.sliceStyles, seriesIndex, was, patch);
     if (patch) items.push({ seriesIndex, ...patch } as NonNullable<SpreadsheetChartFormat["seriesStyles"]>[number]);
     if (items.length) next.seriesStyles = items.sort((a, b) => a.seriesIndex - b.seriesIndex);
     else delete next.seriesStyles;

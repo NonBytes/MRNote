@@ -31,6 +31,9 @@ export type PdfNativeTextContinuationCapture = ((
      * write): what it reads once that write is in, whatever its box still
      * shows -- a new text box's box read its first letter alone. */
     committedText?: string;
+    /** No notice of the wait: the window took the line away itself (another
+     * tab's version is read in), no save of the reader's holds it. */
+    quiet?: boolean;
   }>,
 ) => ((accepted: boolean) => void) | null) & {
   /** The line left has let go of the page (its editor closed on staging an
@@ -321,7 +324,17 @@ function findPdfNativeTextIntentTarget(root: HTMLElement, intent: ContinuationIn
     const x = intent.pageRect.x + intent.pageRect.width * intent.x, y = intent.pageRect.y + intent.pageRect.height * intent.y;
     moved = !rect || x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height;
   }
-  if (!matches.length && byTextAlone && (intent.stagedText ?? intent.text).trim()) {
+  // Its id names no box any more and its place is another: the write it
+  // waits behind set the line again as a paragraph of two rows (words typed
+  // into a new text box, one letter every few seconds, until they wrapped --
+  // a pause's write each), which the layer reads as a new line. The one box
+  // with the words that write gave it is that line. Not found, the editor
+  // never opened again: the keys held were written ten seconds later and
+  // every key after them fell on the page, the window left 未保存 without a
+  
+  const rewritten = !byTextAlone && !matches.length && Boolean(intent.lineId) && !byLine &&
+    intent.stagedText !== null && intent.stagedText.trim() !== "";
+  if (!matches.length && (byTextAlone || rewritten) && (intent.stagedText ?? intent.text).trim()) {
     // Spaces as the text layer joins the line's items, not as typed.
     const words = (text: string) => text.replace(/\s+/g, " ").trim();
     const wanted = words(intent.stagedText ?? intent.text);
@@ -489,7 +502,7 @@ export function usePdfNativeTextContinuation({
       // in -- the reader is told it waits: the press used to do nothing for
       // as long as a slow save ran (random walk 2101). Its line's input
       // taking the focus, or the press given up, ends the wait first.
-      intent.waitNoticeTimer = setTimeout(() => {
+      if (!options?.quiet) intent.waitNoticeTimer = setTimeout(() => {
         intent.waitNoticeTimer = undefined;
         if (nativeTextContinuationRef.current !== intent || intent.completed) return;
         intent.waitNoticed = true;

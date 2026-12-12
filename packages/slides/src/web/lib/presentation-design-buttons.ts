@@ -11,6 +11,7 @@
  * functions.
  */
 
+import type { OfficePictureEffects } from "@mrnote/core/web/lib/office-picture-effects.ts";
 import { tableStyleLookHasThemeRefs, tableStyleLookUnderTheme } from "./presentation-table-style-theme-refs";
 import {
   nativeBlockFollowingTheme,
@@ -20,19 +21,18 @@ import {
   nativeSlideThemeFollow,
   nativeThemeFollow,
   nativeThemeFontFollow,
-} from "./presentation-native-theme-follow";
+} from "@mrnote/core/web/lib/presentation-native-theme-follow.ts";
 import { designPxToPoints } from "@mrnote/core/web/lib/presentation/text-units.ts";
 import {
-  presentationBlockKeepingThemeBindings,
   presentationBlockThemeColorBindings,
   presentationBlockUnderTheme,
+  presentationRestyledBlockInThemeColors,
   presentationThemeGridColors,
-  presentationThemeSlotPicks,
-  reconcilePresentationThemeColors,
 } from "@mrnote/core/web/lib/presentation-theme-color-binding.ts";
 import {
   presentationShapeMatchesStyle,
   presentationShapeStyleRecipes,
+  presentationShapeStyleThemeRefs,
   presentationTextFrameMatchesStyle,
 } from "@mrnote/core/web/lib/presentation-shape-style-adapter.ts";
 import { blocksWithShapeStyleRecipe } from "@mrnote/core/web/lib/presentation-shape-buttons.ts";
@@ -54,6 +54,7 @@ import {
   type PresentationNotesSize,
 } from "@mrnote/core/web/lib/presentation-header-footer.ts";
 import type { SlideMaster } from "@mrnote/core/web/lib/presentation-master.ts";
+import type { TextRun } from "@mrnote/core/web/lib/presentation-runs.ts";
 import { normalizeOfficeTextPaint, type OfficeTextPaint } from "@mrnote/core/web/lib/office-text-paint.ts";
 import { slideDimension } from "@mrnote/core/web/lib/presentation-object-buttons.ts";
 import {
@@ -71,7 +72,7 @@ import {
 import { presentationTextUsesPoints } from "@mrnote/core/web/lib/presentation-text-buttons.ts";
 import { resolvePresentationTextStyle } from "@mrnote/core/web/lib/presentation-text-style-resolve.ts";
 import { SHAPE_LABEL_DEFAULT_FONT_PX } from "./presentation/text-layout-css";
-import { mergeMasterTheme, resolveSlideMaster } from "@mrnote/core/web/lib/presentation-master.ts";
+import { mergeMasterTheme, nativeSlideLayoutBackground, resolveSlideMaster, slideBackgroundSignature } from "@mrnote/core/web/lib/presentation-master.ts";
 import { presentationTableStyleSchemeColors } from "./presentation/table-style-scheme";
 import {
   normalizeBgGradient,
@@ -144,7 +145,10 @@ export function presentationThemeSelectionIsWritable(
   return Boolean(
     source &&
     (themes === 1 || source.themeParts?.length === themes) &&
-    /^[0-9a-f]{64}$/u.test(source.masterDesignFingerprint ?? ""),
+    // A receipt without the masters' design is of a deck whose masters state
+    // none to lift (no text styles: every deck LibreOffice writes); the save
+    
+    (source.masterDesignFingerprint === undefined || /^[0-9a-f]{64}$/u.test(source.masterDesignFingerprint)),
   );
 }
 
@@ -356,6 +360,84 @@ export function slidesFollowingMasterFonts<S extends PresentationButtonSlide>(
 
 
 
+
+
+
+
+
+export function slidesFollowingMasterTextColors<S extends PresentationButtonSlide>(
+  slides: readonly S[],
+  mastersBefore: readonly SlideMaster[] | null | undefined,
+  mastersAfter: readonly SlideMaster[] | null | undefined,
+  theme: DeckTheme | undefined,
+): readonly S[] {
+  if (!presentationDeckHasNativePptxSource(slides)) return slides;
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : undefined);
+  const moves = (slide: S, kind: "title" | "body") => {
+    const before = resolveSlideMaster(slide, mastersBefore);
+    const field = kind === "title" ? "titleColor" : "bodyTextColor";
+    const to = lower(resolveSlideMaster(slide, mastersAfter)?.theme?.[field]);
+    const was = lower(before?.theme?.[field]);
+    if (!to || to === was) return null;
+    const from = was
+      ? [was]
+      : [lower(before?.textStyleLevels?.[kind]?.["1"]?.color), lower(theme?.[field])].filter((color) => color !== undefined);
+    return { from: new Set(from), to };
+  };
+  let changed = false;
+  const next = slides.map((slide) => {
+    const title = moves(slide, "title");
+    const body = moves(slide, "body");
+    if (!title && !body) return slide;
+    let moved = false;
+    const blocks = (slide.blocks ?? []).map((block) => {
+      if (block.type !== "text" && block.type !== "shape") return block;
+      const value = block as PresentationBlock & {
+        placeholderType?: string;
+        source?: { shapeId?: unknown; nativeTextThemeTokens?: unknown };
+        runs?: readonly TextRun[];
+        paragraphs?: readonly { level?: number; runs?: readonly TextRun[] }[];
+      };
+      if (typeof value.source?.shapeId !== "string") return block;
+      const kind = value.placeholderType;
+      const move = kind === "title" || kind === "ctrTitle" ? title : kind === "body" || kind === "subTitle" ? body : null;
+      if (!move) return block;
+      // A name nearer the words than the master's (their own, a style's, the layout's) gives the colour.
+      const tokens = value.source.nativeTextThemeTokens;
+      const owner = Array.isArray(tokens) && Array.isArray(tokens[0]) ? tokens[0][2] : undefined;
+      if (owner !== undefined && owner !== "master" && owner !== "deck") return block;
+      const painted = (runs: readonly TextRun[] | undefined) => {
+        const out = runs?.map((run) =>
+          run.style?.color && run.style.inheritedKeys?.includes("color") && move.from.has(run.style.color.toLowerCase())
+            ? { ...run, style: { ...run.style, color: move.to } }
+            : run,
+        );
+        return out?.some((run, index) => run !== runs![index]) ? out : runs;
+      };
+      const runs = painted(value.runs);
+      const paragraphs = value.paragraphs?.map((paragraph) => {
+        const own = paragraph.level ? paragraph.runs : painted(paragraph.runs);
+        return own === paragraph.runs ? paragraph : { ...paragraph, runs: own };
+      });
+      const rows = paragraphs?.some((paragraph, index) => paragraph !== value.paragraphs![index]);
+      if (runs === value.runs && !rows) return block;
+      moved = true;
+      return { ...value, ...(runs === value.runs ? {} : { runs }), ...(rows ? { paragraphs } : {}) } as PresentationBlock;
+    });
+    if (!moved) return slide;
+    changed = true;
+    return { ...slide, blocks };
+  });
+  return changed ? next : slides;
+}
+
+
+
+
+
+
+
+
 function inheritedTextPaintUnderTheme(
   block: PresentationBlock,
   slide: PresentationButtonSlide,
@@ -403,6 +485,15 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
   // A colour picked from the theme follows it (PPT-A037): its reference is
   // resolved again against the new theme's colours.
   const themeColors = presentationThemeGridColors(nextTheme);
+  // A pick that leaves the theme's colours as they were (Design > Variants >
+  // Effects, Fonts) resolves no theme colour again: re-resolved against the
+  // deck theme's grid, the words and shapes of a slide on another master took
+  
+  // Effects > Parallax: accent2 lumMod 50 % drawn #30a2ab, the second master's,
+  // where its own master and the written file draw #0b5960).
+  const coloursKept =
+    previousTheme !== undefined &&
+    JSON.stringify(presentationThemeGridColors(previousTheme)) === JSON.stringify(themeColors);
   // An Office theme's colour map is known (the grid above); an imported master's
   // is told by what its references were resolved to.
   const previousColorsForMap =
@@ -425,11 +516,17 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
     
     
     if (blockIsUnpaintedNative(block) || nativePaintStatesNoThemeColour(block)) return block;
-    const before = stylesBefore.find((recipe) =>
-      block.type === "shape"
-        ? presentationShapeMatchesStyle(block as PresentationShapeBlock, recipe)
-        : presentationTextFrameMatchesStyle(block as PresentationTextBlock, recipe),
+    const styleOf = (worn: PresentationBlock) => stylesBefore.find((recipe) =>
+      worn.type === "shape"
+        ? presentationShapeMatchesStyle(worn as PresentationShapeBlock, recipe)
+        : presentationTextFrameMatchesStyle(worn as PresentationTextBlock, recipe),
     );
+    // Effects of the object's own over a style are no part of it: the style
+    // still follows the theme, and they stay as they are.
+    const { shapeEffects, effect } = block as { shapeEffects?: OfficePictureEffects; effect?: string };
+    const worn = styleOf(block);
+    const before =
+      worn ?? (shapeEffects || effect ? styleOf({ ...block, shapeEffects: undefined, effect: undefined } as PresentationBlock) : undefined);
     const after = before ? stylesAfter.get(before.id) : undefined;
     if (!before || !after || JSON.stringify(after) === JSON.stringify(before)) return block;
     // The style the object wears is the one its own theme colours name: a
@@ -437,16 +534,15 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
     
     // restyled such text boxes in the new Accent 3 grey).
     if (!blockThemeSlotsAgreeWith(block, officeShapeStyleRecipeSlots(before))) return block;
-    const restyled = blocksWithShapeStyleRecipe([block], [block], after)?.[0];
-    if (!restyled) return block;
+    const painted = blocksWithShapeStyleRecipe([block], [block], after)?.[0];
+    if (!painted) return block;
+    const restyled = worn
+      ? painted
+      : ({ ...painted, ...(shapeEffects ? { shapeEffects } : {}), ...(effect ? { effect } : {}) } as PresentationBlock);
     // The style's theme colours stay bound, now to the new theme's, and so
     // does a reference the object stated that the restyled colour still is
     
-    return presentationBlockKeepingThemeBindings(
-      block,
-      reconcilePresentationThemeColors(undefined, restyled, presentationThemeSlotPicks(themeColors)),
-      themeColors,
-    );
+    return presentationRestyledBlockInThemeColors(block, restyled, presentationShapeStyleThemeRefs(after), themeColors);
   };
   // A deck opened from a file: what its words inherit, drawn at once (the server's
   // reading of the written file then corrects what this got wrong).
@@ -477,8 +573,9 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
       // "smartArtFormat" on every text of a SmartArt, for a theme alone).
       if ((block as { nativeGroupDisposition?: unknown }).nativeGroupDisposition === "preserve-only") return block;
       if (block.type === "shape" || block.type === "text" || block.type === "image") {
+        const styled = underThemeStyle(block);
         const recoloured = inheritedTextPaintUnderTheme(
-          presentationBlockUnderTheme(underThemeStyle(block), themeColors, previousColorsForMap),
+          coloursKept ? styled : presentationBlockUnderTheme(styled, themeColors, previousColorsForMap),
           slide,
           masters,
           nextTheme,
@@ -493,6 +590,7 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
       // repainted by them, a file's own style or a built-in alike, as
       
       if (tableStyleLookHasThemeRefs(table.tableStyleLook)) {
+        if (coloursKept) return block;
         const repainted = tableStyleLookUnderTheme(table.tableStyleLook, themeColors);
         if (repainted === table.tableStyleLook) return block;
         changed = true;
@@ -536,7 +634,10 @@ export function slidesRestyledForTheme<S extends PresentationButtonSlide>(
     restyled = true;
     return { ...slide, blocks };
   });
-  return restyled ? nextSlides : (slides as S[]);
+  const result = restyled ? nextSlides : (slides as S[]);
+  return JSON.stringify(previousTheme ?? null) === JSON.stringify(nextTheme ?? null)
+    ? result
+    : slidesWithStaleOwnMapBackground(result);
 }
 
 /**
@@ -603,7 +704,7 @@ export function slideWithBackgroundKind<S extends object>(slide: S, kind: SlideB
   // itself: choosing Picture again emptied the picture, and Gradient or
   // Pattern again put the seed back over the author's (PPT-B323).
   if (kind === slideBackgroundKind(slide as Record<string, unknown>)) return slide;
-  const base = { ...slide } as Record<string, unknown>;
+  const base = { ...(kind === "none" ? slide : slideWithOwnBackgroundPicked(slide)) } as Record<string, unknown>;
   const solidTransparency = normalizeSolidBackgroundTransparency(
     base.backgroundTransparency,
   );
@@ -647,6 +748,115 @@ export function slideWithoutBackground<S extends object>(slide: S): S {
   delete next.backgroundImage;
   delete next.backgroundTransparency;
   return next as S;
+}
+
+/** What a slide of its own colour map says of the background it follows (readings row 1214). */
+type OwnMapBackgroundSource = {
+  slideBackgroundInherited?: unknown;
+  slideBackgroundFollowsOwnMap?: unknown;
+};
+
+function ownMapBackgroundSource(slide: object): (Record<string, unknown> & OwnMapBackgroundSource) | null {
+  const source = (slide as { source?: unknown }).source;
+  return source && typeof source === "object" && !Array.isArray(source) && "slideBackgroundInherited" in source
+    ? (source as Record<string, unknown> & OwnMapBackgroundSource)
+    : null;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function slideWithOwnMapBackgroundReset<S extends object>(slide: S, masters: readonly SlideMaster[] | undefined): S | null {
+  const source = ownMapBackgroundSource(slide);
+  if (!source) return null;
+  const inherited = source.slideBackgroundInherited;
+  const master = resolveSlideMaster(slide as { masterId?: string }, masters);
+  const usable =
+    !!inherited &&
+    typeof inherited === "object" &&
+    !Array.isArray(inherited) &&
+    (master?.theme as { background?: unknown } | undefined)?.background === undefined;
+  if (
+    usable &&
+    source.slideBackgroundFollowsOwnMap === true &&
+    slideBackgroundSignature(slide as unknown as Record<string, unknown>) ===
+      slideBackgroundSignature(inherited as Record<string, unknown>)
+  ) {
+    return slide;
+  }
+  const next = slideWithoutBackground(slide) as Record<string, unknown>;
+  next.source = { ...source, slideBackgroundFollowsOwnMap: true };
+  if (usable) Object.assign(next, JSON.parse(JSON.stringify(inherited)) as object);
+  return next as S;
+}
+
+/**
+ * A background picked on the slide (a fill, a colour, Apply to All): the
+ * slide's own now, written as its `p:bg` even where it is the colour it
+ * followed, as PowerPoint writes a fill picked in Format Background. The
+ * slide no longer follows its layout's background in its own colour map
+ * (readings row 1214). The same slide when it did not follow it.
+ */
+export function slideWithOwnBackgroundPicked<S extends object>(slide: S): S {
+  const source = ownMapBackgroundSource(slide);
+  // Stated, not left out: a receipt the page leaves out is the package's.
+  if (!source || source.slideBackgroundFollowsOwnMap !== true) return slide;
+  return { ...slide, source: { ...source, slideBackgroundFollowsOwnMap: false } } as S;
+}
+
+/**
+ * A theme or master change: what a slide of its own colour map recorded it
+ * shows when it follows its layout's background (readings row 1214) was
+ * drawn under the theme before; it is stale (null) until the save reads the
+ * slide again (`pptx_theme_settle`), so a Reset after the pick does not bring
+ * back the old theme's colour. The same slides when none records one.
+ */
+export function slidesWithStaleOwnMapBackground<S extends object>(slides: readonly S[]): S[] {
+  let changed = false;
+  const next = slides.map((slide) => {
+    const source = ownMapBackgroundSource(slide);
+    if (!source || source.slideBackgroundInherited === null) return slide;
+    changed = true;
+    return { ...slide, source: { ...source, slideBackgroundInherited: null } } as S;
+  });
+  return changed ? next : (slides as S[]);
+}
+
+
+
+
+
+
+
+
+
+
+export function slideWithResetBackground<S extends object>(
+  slide: S,
+  masters: readonly SlideMaster[] | undefined,
+  theme: DeckTheme | undefined,
+): S {
+  const own = slideWithOwnMapBackgroundReset(slide, masters);
+  if (own) return own;
+  const record = slide as { layoutId?: unknown; masterId?: unknown; source?: { slideBackgroundFollowsLayout?: unknown } | null };
+  const layout = nativeSlideLayoutBackground(record, masters);
+  if (!layout) return slideWithoutBackground(slide);
+  if (layout.shown && record.source?.slideBackgroundFollowsLayout === true) return slide;
+  const kind = (theme as unknown as { identity?: { selectionKind?: unknown } } | undefined)?.identity?.selectionKind;
+  const asRead = (kind === undefined || kind === "native") && (layout.master.theme as { background?: unknown } | undefined)?.background === undefined;
+  if (!asRead) return slideWithoutBackground(slide);
+  return { ...slideWithoutBackground(slide), ...(JSON.parse(JSON.stringify(layout.fields)) as object) };
 }
 
 /** Hide Background Graphics: stated only when on. */

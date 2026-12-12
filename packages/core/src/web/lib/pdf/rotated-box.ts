@@ -272,6 +272,88 @@ export function resizeBoxFromItsStart(
 }
 
 /**
+ * The corners of a box as the page shows it -- fractions of the page, its
+ * width and height along its own axes (a fraction of the page's width and of
+ * its height), turned by `angle` about its centre -- in the page's pixels
+ * (`pageWidth` x `pageHeight`), clockwise from its own top-left.
+ */
+export function turnedBoxCornersInPixels(
+  rect: Readonly<BoxRectLike>,
+  angle: number | undefined | null,
+  pageWidth: number,
+  pageHeight: number,
+): [BoxPoint, BoxPoint, BoxPoint, BoxPoint] {
+  return rotatedBoxCorners({ x: rect.x * pageWidth, y: rect.y * pageHeight,
+    width: rect.width * pageWidth, height: rect.height * pageHeight }, normalizeBoxAngle(angle));
+}
+
+/**
+ * The map of the page's user space that takes a box's frame `from` to the
+ * frame `to` (both as the page shows them, `turnedBoxCornersInPixels`'s
+ * convention, turned by `angle`): a scale along the page's axes and a move,
+ * as a text group is resized. `pdfToCss` maps user space to the page's
+ * pixels (x' = a x + c y + e, y' = b x + d y + f). Null where the page's map
+ * or the frames give no such scale. Exact for a box upright on its page or
+ * turned a quarter (its own axes then run along the page's); a box at another
+ * angle is read by the bounds of its corners.
+ */
+export function pageMapOfTurnedFrames(input: Readonly<{
+  from: Readonly<BoxRectLike>;
+  to: Readonly<BoxRectLike>;
+  angle: number | undefined | null;
+  pdfToCss: readonly number[];
+  pageWidth: number;
+  pageHeight: number;
+}>): Readonly<{ scaleX: number; scaleY: number; moveX: number; moveY: number }> | null {
+  const [m0, m1, m2, m3, m4, m5] = input.pdfToCss;
+  const determinant = m0 * m3 - m1 * m2;
+  if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-9) return null;
+  const frame = (rect: Readonly<BoxRectLike>) => {
+    const corners = turnedBoxCornersInPixels(rect, input.angle, input.pageWidth, input.pageHeight).map((corner) => {
+      const cssX = corner.x - m4, cssY = corner.y - m5;
+      return [(cssX * m3 - cssY * m2) / determinant, (cssY * m0 - cssX * m1) / determinant] as const;
+    });
+    const xs = corners.map(([x]) => x), ys = corners.map(([, y]) => y);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
+  };
+  const from = frame(input.from), to = frame(input.to);
+  const scaleX = Number(((to[2] - to[0]) / (from[2] - from[0])).toFixed(6));
+  const scaleY = Number(((to[3] - to[1]) / (from[3] - from[1])).toFixed(6));
+  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) ||
+    scaleX <= 0.05 || scaleY <= 0.05 || scaleX > 20 || scaleY > 20) return null;
+  return Object.freeze({ scaleX, scaleY,
+    moveX: Number((to[0] - scaleX * from[0]).toFixed(4)), moveY: Number((to[1] - scaleY * from[1]).toFixed(4)) });
+}
+
+
+
+
+
+
+
+
+
+
+
+export function scaleBoxAboutItsLowerStart(
+  rect: Readonly<BoxRectLike>,
+  angle: number | undefined | null,
+  factor: number,
+  pageWidth: number,
+  pageHeight: number,
+): BoxRectLike {
+  const width = rect.width * factor, height = rect.height * factor;
+  const turn = normalizeBoxAngle(angle);
+  if (turn === 0 || !(pageWidth > 0) || !(pageHeight > 0)) {
+    return { x: rect.x, y: rect.y + rect.height - height, width, height };
+  }
+  const [, , , lowerStart] = turnedBoxCornersInPixels(rect, turn, pageWidth, pageHeight);
+  const widthPx = width * pageWidth, heightPx = height * pageHeight;
+  const centre = rotatePointAround({ x: lowerStart.x + widthPx / 2, y: lowerStart.y - heightPx / 2 }, lowerStart, turn);
+  return { x: (centre.x - widthPx / 2) / pageWidth, y: (centre.y - heightPx / 2) / pageHeight, width, height };
+}
+
+/**
  * A 2D affine map `[a, b, c, d, e, f]` (x' = a x + c y + e, y' = b x + d y + f)
  * into a page's pixels (`pageWidth` x `pageHeight`), followed by the page's
  * turn back by `turn`: points then stand in the pixels of the page turned back

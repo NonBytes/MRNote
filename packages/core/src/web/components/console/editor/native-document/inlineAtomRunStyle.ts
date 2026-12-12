@@ -138,10 +138,23 @@ export const INLINE_ATOM_RUN_STYLE_VOCABULARY_MARKS: ReadonlySet<string> = new S
   "strike",
   "fontSize",
   "fontFamily",
+  // The East Asian face (runStyle.fontFamilyEastAsia, reading 540) since the
+  
+  // take it as Word's caret does; the room carries it with the atom's other
+  // run-style marks (document-atom-room-marks.json ownedMarks), which a page
+  // of web protocol 3 did not, hence the wait for minimum 4.
+  "fontCjkFamily",
   "textColor",
   "superscript",
   "subscript",
 ]);
+
+
+
+function atomEastAsiaMarkOff(): boolean {
+  return typeof window !== "undefined" &&
+    (window as Window & { __docsAtomEastAsiaMarkOff?: boolean }).__docsAtomEastAsiaMarkOff === true;
+}
 
 
 
@@ -188,13 +201,16 @@ export function inlineAtomRunStyleAfterMarks(
   if (!fromMarks || runStyle540Off()) return fromMarks;
   if (!previous) return cjk ? normalizeInlineAtomRunStyle({ ...fromMarks, fontFamilyEastAsia: cjk }) : fromMarks;
   const merged: Record<string, unknown> = { ...(fromMarks ?? {}) };
-  // No run-style mark holds the East Asian face (the atom's room marks leave
-  // only the run-style vocabulary to runStyle): it stays as the attribute
-  // states it unless a fontCjkFamily mark states another, and a result that
-  // states only it draws its Latin letters in the face around it, as Word
-  // does (corpus R554-D09: not in MS Mincho).
+  
+  // (a command that cleared it took it away); with that mark off, no mark
+  // holds it and it stays as the attribute states it unless a fontCjkFamily
+  // mark states another. Either way a result that states only it draws its
+  // Latin letters in the face around it, as Word does (corpus R554-D09: not
+  // in MS Mincho).
   if (cjk) merged.fontFamilyEastAsia = cjk;
-  else if (previous.fontFamilyEastAsia !== undefined) merged.fontFamilyEastAsia = previous.fontFamilyEastAsia;
+  else if (atomEastAsiaMarkOff() && previous.fontFamilyEastAsia !== undefined) {
+    merged.fontFamilyEastAsia = previous.fontFamilyEastAsia;
+  }
   if (previous.themeColor && merged.color !== undefined && merged.color === previous.color) {
     for (const key of THEME_KEYS) if (previous[key] !== undefined) merged[key] = previous[key];
   }
@@ -247,6 +263,18 @@ export function inlineAtomRunStyleFromMarks(marks: readonly Mark[]): InlineAtomR
       case "fontFamily": {
         const family = normalizeFontFamily(attrs.family);
         if (family) raw.fontFamily = family;
+        break;
+      }
+      case "fontCjkFamily": {
+        // Either off switch leaves the mark to the room, as before: this
+        // release's (__docsAtomEastAsiaMarkOff) and the face read from the
+        // mark (__docsAtomCjkFaceFromMarkOff, cjkFaceOfMarks).
+        if (atomEastAsiaMarkOff() || cjkFaceFromMarkOff()) break;
+        // The face's name as the attribute holds it: the mark's one quoted
+        // token unquoted (a stack is no East Asian face of a run).
+        const stack = normalizeFontFamily(attrs.family);
+        const family = stack && !stack.includes(",") ? stack.replace(/^"(.*)"$/, "$1") : "";
+        if (family && family.length <= 64) raw.fontFamilyEastAsia = family;
         break;
       }
       case "textColor": {
@@ -306,6 +334,10 @@ function runStyleMarkSpecs(style: InlineAtomRunStyle): Array<{ type: string; att
   if (style.fontFamily !== undefined) {
     const family = normalizeFontFamily(style.fontFamily);
     if (family) add("fontFamily", { family });
+  }
+  if (style.fontFamilyEastAsia !== undefined && !atomEastAsiaMarkOff()) {
+    const family = normalizeFontFamily(style.fontFamilyEastAsia);
+    if (family) add("fontCjkFamily", { family });
   }
   if (style.color !== undefined) {
     const color = normalizeTextColor(style.color);

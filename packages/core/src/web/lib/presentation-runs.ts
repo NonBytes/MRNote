@@ -1656,7 +1656,10 @@ export function applyStylePatch(
   // A colour set on the run is its own: no list style's and no Shape Style's
   // any more (reading row 892), unless the patch says so.
   if (Object.hasOwn(patch, "color")) {
-    if (!Object.hasOwn(patch, "colorFromList")) delete next.colorFromList;
+    // The colour its level already gives it stays the level's (below), and so
+    
+    const asBefore = base?.color === patch.color && base?.inheritedKeys?.includes("color");
+    if (!Object.hasOwn(patch, "colorFromList") && !asBefore) delete next.colorFromList;
     if (!Object.hasOwn(patch, "recipeColor")) delete next.recipeColor;
   }
   for (const [key, value] of Object.entries(patch)) {

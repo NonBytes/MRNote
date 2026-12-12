@@ -368,6 +368,7 @@ import DocumentWholeSelection from "./documentWholeSelection";
 import ScrollportToolbarMargin from "./scrollportToolbarMargin";
 import DocumentListAutoFormat from "./documentListAutoFormat";
 import { ContextualParagraphSpacing } from "@mrnote/core/web/components/console/editor/native-document/contextualParagraphSpacingExtension.ts";
+import { AutoSpacingInLists } from "./autoSpacingInLists";
 import { DocumentTaskItem, DocumentTaskList } from "@mrnote/core/web/components/console/editor/native-document/listParagraphSpacing.ts";
 import { DocumentHeadingStyles } from "./headingStyleExtension";
 import { normalizeLinkTitle } from "@mrnote/core/web/components/console/editor/native-document/linkPlaces.ts";
@@ -2965,6 +2966,9 @@ export function createNativeDocumentPluginRegistry({ lowlight, pageId, placehold
         // view plugin derives only the live same-style margin suppression as
         // node decorations. No DOM mutation or serialized helper attrs.
         ContextualParagraphSpacing,
+        // Word's automatic gaps as a paragraph joins or leaves a list
+        // (source.autoSpacing, reading generation 576).
+        AutoSpacingInLists,
         DocumentHeadingStyles,
         TextStyling,
         // Word/WPS hidden text (`<w:vanish>`). The semantic mark is always in

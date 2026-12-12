@@ -27,7 +27,7 @@ import {
   chartSupportsDataTable,
   chartSupportsGridlines,
   chartSupportsMinorGridlines,
-  chartSupportsSeriesFilter,
+  chartAcceptsStoredHiddenSeries,
   chartSupportsCategoryFilter,
   chartSupportsDataLabelCallout,
   chartSeriesStylesForType,
@@ -270,7 +270,7 @@ export function officeChartWithType(
     delete format.minorGridlineStyleY;
   }
   // A type whose series are not independent plots shows every series again.
-  if (!chartSupportsSeriesFilter(family)) delete format.hiddenSeries;
+  if (!chartAcceptsStoredHiddenSeries(family)) delete format.hiddenSeries;
   if (!chartSupportsCategoryFilter(family)) delete format.hiddenCategories;
   if (!chartSupportsDataLabelCallout(family, subtype)) delete format.dataLabelCallout;
   // A 3-D pie's 3-D Rotation is its own; another type keeps Office's view.

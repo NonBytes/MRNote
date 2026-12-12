@@ -161,6 +161,9 @@ function toast({ ...props }: Toast) {
       id,
       open: true,
       onOpenChange: (open) => {
+        // The caller hears its toast close too (timed out, swiped, or its
+        // action taken): an undoable step is completed only then.
+        props.onOpenChange?.(open)
         if (!open) dismiss()
       },
     },

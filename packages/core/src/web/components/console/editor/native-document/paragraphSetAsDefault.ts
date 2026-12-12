@@ -659,9 +659,27 @@ function setImportedDocumentDefault(
   // `globalThis.__docsDefaultSpacingOnNormalOn = true`: Design's spacing
   // into Normal too, as before.
   const toDefaults = source === "designSpacing" && !defaultSpacingOnNormal();
+  // The defaults themselves, in the model the next choice reads them from
+  // (`normalValue`): left as imported, Default after Open compared 8 pt with
+  // the imported 160 twips, found nothing to change and kept Open's 10 pt
+  // (office-truth rr80-pspacing-default: Word writes w:pPrDefault each time).
+  // `globalThis.__docsDesignSpacingDocDefaultsKeptOn = true`: as before.
+  const docDefaultsModel =
+    toDefaults &&
+    (globalThis as { __docsDesignSpacingDocDefaultsKeptOn?: boolean }).__docsDesignSpacingDocDefaultsKeptOn !== true;
+  const docDefaultsPpr = { ...(record(record(nextDefinitions.docDefaults)?.pPr) ?? {}) };
+  let docDefaultsChanged = false;
   for (const [field, { after }] of changes) {
-    if (toDefaults && DOC_DEFAULT_FIELDS.has(field)) dropNormalSpacing(ppr, field);
-    else writeNormalPpr(ppr, field, after);
+    if (toDefaults && DOC_DEFAULT_FIELDS.has(field)) {
+      dropNormalSpacing(ppr, field);
+      if (docDefaultsModel) {
+        writeNormalPpr(docDefaultsPpr, field, after);
+        docDefaultsChanged = true;
+      }
+    } else writeNormalPpr(ppr, field, after);
+  }
+  if (docDefaultsChanged) {
+    nextDefinitions.docDefaults = { ...(record(nextDefinitions.docDefaults) ?? {}), pPr: docDefaultsPpr };
   }
   if (record(ppr.spacing) && Object.keys(record(ppr.spacing)!).length === 0) delete ppr.spacing;
   // An emptied pPr is no pPr (the canonical style definition states none).

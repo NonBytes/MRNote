@@ -9,6 +9,7 @@ import {
   createFeatureCommandBindingContract,
   createFeatureCommandRegistry,
   createFeatureCommandRegistryLineage,
+  prewarmFeatureCommandCatalogSnapshots,
   type FeatureCommandHandler,
   type FeatureCommandRegistryLineage,
 } from "@mrnote/core/web/components/office-ribbon/featureCommandRegistry.ts";
@@ -10102,6 +10103,11 @@ export interface SpreadsheetVisibleCommandAuthority {
   /** Read-only UI projection; never publishes execution authority. */
   resolveForRender(controlId: string, context: SpreadsheetVisibleCommandContext): ResolvedSpreadsheetVisibleControl;
   execute(controlId: string): Promise<boolean>;
+}
+
+/** The registry's copy of the visible-command catalog made ahead of the first open (document-window-preload). */
+export function prewarmSpreadsheetVisibleCommandCatalog(): void {
+  prewarmFeatureCommandCatalogSnapshots("spreadsheet", semanticCatalog);
 }
 
 export function createSpreadsheetVisibleCommandLineage(

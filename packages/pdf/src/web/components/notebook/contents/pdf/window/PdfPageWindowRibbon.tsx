@@ -13,7 +13,7 @@ import {
 } from "../PdfOfficeRibbon";
 import { PdfWindowHomeTabGroups } from "./PdfWindowHomeTabGroups";
 import { PdfWindowInsertTabGroups } from "./PdfWindowInsertTabGroups";
-import { type PdfTextEditingContextRibbonAction, type PdfTextEditingContextRibbonLabels, type PdfTextEditingControl } from "../PdfTextEditingContextRibbon";
+import { type PdfTextEditingContextRibbonAction, type PdfTextEditingContextRibbonLabels, type PdfTextEditingContextRibbonModel, type PdfTextEditingControl } from "../PdfTextEditingContextRibbon";
 import { PdfSurfaceRibbonGroup } from "../PdfSurfaceRibbon";
 import type {
   useAutosavedPageDocument,
@@ -139,7 +139,7 @@ export interface PdfPageWindowRibbonModel {
   workspaceWriteDeniedMessage: string;
   overlayTextSelection: ({ kind: "text"; } & PdfTextBoxSelection) | null;
   overlayTextCapabilities: Readonly<Record<PdfTextEditingControl, Readonly<{ enabled: boolean; reason?: string | undefined; }>>>;
-  overlayTextRibbonModel: { wordSpacing: number | null; horizontalScale: number | null; keyboardInput: boolean; kind: "text" | "formula"; saveState: "saved" | "saving" | "ready" | "blocked"; lineSpacing: number; characterSpacing: number; firstLineIndent: number; leftIndent: number; rightIndent: number; target: "overlay-box"; fontSections: { id: string; options: { id: string; label: string; value: string; previewFamily: string; selected: boolean; }[]; }[]; activeFontLabel: string; activeFontFamily: string | undefined; fontSize: number; bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; subscript: boolean; superscript: boolean; highlight: boolean; color: string; alignment: "justify" | "left" | "center" | "right" | "distributed" | null; } | { wordSpacing: number | null; horizontalScale: number | null; keyboardInput: boolean; kind: "text" | "formula"; saveState: "saved" | "saving" | "ready" | "blocked"; lineSpacing: null; characterSpacing: null; firstLineIndent: null; leftIndent: null; rightIndent: null; target: "overlay-box"; fontSections: { id: string; options: { id: string; label: string; value: string; previewFamily: string; selected: boolean; }[]; }[]; activeFontLabel: string; activeFontFamily: string | undefined; fontSize: number; bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; subscript: boolean; superscript: boolean; highlight: boolean; color: string; alignment: "justify" | "left" | "center" | "right" | "distributed" | null; } | null;
+  overlayTextRibbonModel: PdfTextEditingContextRibbonModel | null;
   pendingNativeTextRibbonReason: string;
   pendingNativeTextCapabilities: Readonly<Record<PdfTextEditingControl, Readonly<{ enabled: boolean; reason?: string | undefined; }>>>;
   pendingNativeTextRibbonModel: { target: "native-list"; fontSections: never[]; activeFontLabel: string; fontSize: null; bold: false; italic: false; underline: false; strikethrough: false; subscript: false; superscript: false; highlight: false; alignment: null; lineSpacing: null; characterSpacing: null; firstLineIndent: null; wordSpacing: null; leftIndent: null; rightIndent: null; horizontalScale: null; keyboardInput: boolean; saveState: "blocked"; };

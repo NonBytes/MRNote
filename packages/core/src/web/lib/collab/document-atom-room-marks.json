@@ -23,6 +23,7 @@
     "crossRef": [
       "bold",
       "comment",
+      "fontCjkFamily",
       "fontFamily",
       "fontSize",
       "italic",
@@ -35,6 +36,7 @@
     "documentField": [
       "bold",
       "comment",
+      "fontCjkFamily",
       "fontFamily",
       "fontSize",
       "italic",
@@ -50,6 +52,7 @@
     ],
     "inlineMath": [
       "bold",
+      "fontCjkFamily",
       "fontFamily",
       "fontSize",
       "italic",
@@ -62,6 +65,7 @@
     ],
     "mergeField": [
       "bold",
+      "fontCjkFamily",
       "fontFamily",
       "fontSize",
       "italic",
@@ -73,6 +77,7 @@
     ],
     "ruby": [
       "bold",
+      "fontCjkFamily",
       "fontFamily",
       "fontSize",
       "italic",

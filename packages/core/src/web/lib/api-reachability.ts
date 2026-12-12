@@ -3,7 +3,30 @@
  * Copyright (C) 2026 MRNote. SPDX-License-Identifier: AGPL-3.0-only
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
+import { getApiBaseUrl } from "./env";
+import { isLoopbackHost } from "./network-hosts";
+
 export const API_REACHABLE_AGAIN_EVENT = "mrai:api-reachable-again";
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function browserOfflineForApi(): boolean {
+  if (typeof navigator === "undefined" || navigator.onLine !== false) return false;
+  let host = "";
+  try { host = new URL(getApiBaseUrl()).hostname; } catch { host = typeof location !== "undefined" ? location.hostname : ""; }
+  return !isLoopbackHost(host);
+}
 
 let unreachableSince: number | null = null;
 

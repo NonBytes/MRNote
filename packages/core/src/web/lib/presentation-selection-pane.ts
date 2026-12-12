@@ -316,6 +316,13 @@ export function applyBlockName<T extends SelectablePaneBlock>(
 ): T {
   const updated: Record<string, unknown> = { ...block };
   const name = sanitizeBlockName(rawName);
+  // A video's or sound's title is the name its file gives it (`p:cNvPr@name`,
+  // both read from there): renamed, it goes by its new name too. Left at the
+  // old one, the saved file read another title back and the object was
+  
+  if (name && updated.type === "embed" && updated.title !== undefined && updated.title === block.name) {
+    updated.title = name;
+  }
   if (name) updated.name = name;
   else delete updated.name;
   return updated as T;

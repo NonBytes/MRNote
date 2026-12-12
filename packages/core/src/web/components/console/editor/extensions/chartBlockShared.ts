@@ -3009,6 +3009,15 @@ export function chartSupportsSeriesFilter(family: unknown): boolean {
 }
 
 /**
+ * Whether a chart may state a hidden series (`format.hiddenSeries`): one
+ * Chart Filters can hide here, and a pie or doughnut whose file keeps one
+ * unplotted (a deck's, API readings row 1213), drawn without it.
+ */
+export function chartAcceptsStoredHiddenSeries(family: unknown): boolean {
+  return chartSupportsSeriesFilter(family) || family === "pie";
+}
+
+/**
  * Whether Chart Filters can hide one of this chart's categories: a classic
  * chart plotted per category (the twin of `CHART_CATEGORY_FILTER_FAMILIES`).
  */
@@ -5045,7 +5054,7 @@ export function validateChartBlockAttrsV2(
             ? value.data.series.length
             : 0;
         if (
-          !chartSupportsSeriesFilter(value.chartType) ||
+          !chartAcceptsStoredHiddenSeries(value.chartType) ||
           !Array.isArray(hidden) ||
           hidden.length === 0 ||
           // A chart keeps one series plotted; a combination may be down to

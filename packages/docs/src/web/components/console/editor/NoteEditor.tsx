@@ -7,6 +7,8 @@
  */
 import { documentSaveKindField, documentUpdateReviewAll, documentUpdateSaveKind, foldDocumentUpdateReviewAll, foldDocumentUpdateSaveKind, type PendingSaveKinds } from "@mrnote/core/web/lib/document-save-kind.ts";
 import { noteDocumentEditable } from "@mrnote/core/web/lib/document-editable.ts";
+import { docsBecameEditable, docsOpenStarted } from "@mrnote/core/web/lib/docs-first-editable-report.ts";
+import { readLocalFilePreviewForPage } from "@mrnote/core/web/lib/document-import/local-file-preview.ts";
 import { announceDeskContentEdited, DESK_EDITS_ANNOUNCED_ATTR, pageEditorMayUnload, useDeskWindowUnloadable } from "@mrnote/core/web/lib/desk-window-unload.ts";
 import { docsSaveStallFace, useSaveSurfaceStallReport } from "@mrnote/core/web/lib/save-stall-report.ts";
 import { onlyofficeInitialZoom, onlyofficeMakesActionLinks, onlyofficeOpensReflowed, requestOnlyofficeActionLink } from "@mrnote/core/web/lib/embed/onlyoffice-frame.ts";
@@ -60,6 +62,7 @@ import {
 } from "@mrnote/core/web/components/console/editor/documentTaskPaneDock.tsx";
 import { Type, Upload } from "@mrnote/core/web/components/office-ribbon/icons/houseIcons.tsx";
 import { readCookie } from "@mrnote/core/web/lib/cookie.ts";
+import { apiUnreachableSince } from "@mrnote/core/web/lib/api-reachability.ts";
 import { useEditor,} from "@tiptap/react";
 
 import { retainOfficeInactiveSelection } from "@mrnote/core/web/lib/office-inactive-selection.ts";
@@ -352,6 +355,7 @@ import {
 import { canonicalDocumentSchema, firstUnreadableNodePath } from "@mrnote/core/web/lib/collab/paged-document-projection.ts";
 import { DocumentPartPresence } from "@mrnote/core/web/lib/collab/document-part-presence.ts";
 import { pageHeldByPartRoom } from "@mrnote/core/web/lib/collab/part-room-hold.ts";
+import { reportConflictMergeOutcome } from "@mrnote/core/web/lib/collab/conflict-merge-report.ts";
 import { reportClientError } from "@mrnote/core/web/lib/errors/report-beacon.ts";
 import {
   capturePhysicalPageViewportAnchor,
@@ -416,6 +420,8 @@ import {
   autoRecoverPrincipal,
   clearCurrentAutoRecover,
   deleteAutoRecoverCopy,
+  finishAutoRecoverDiscard,
+  restoredCopyHeldByServer,
   flushAutoRecoverWrites,
   setAsideAutoRecoverCopy,
   recentlyClosedTabs,
@@ -429,14 +435,39 @@ import {
   markAutoRecoverClosingHeld,
   noteAutoRecoverClosingEditor,
   noteAutoRecoverChange,
+  noteAutoRecoverOutcome,
+  reportAutoRecoverOutcomes,
+  autoRecoverClosingFixOff,
   autoRecoverCopyCost,
   AUTORECOVER_COSTLY_COPY_MS,
+  forgetAutoRecoverClosingEdits,
+  noteAutoRecoverClosingEditsSource,
+  noteAutoRecoverEarlyChange,
   type AutoRecoverCopy,
 } from "@mrnote/core/web/lib/autorecover-store.ts";
+import {
+  EditedBlocksTracker,
+  blockIdOf as closingEditBlockId,
+  changeTouches,
+  closingEditsAsCopy,
+  closingEditsOf,
+  closingEditsOnto,
+  documentBlockNodes,
+  partsCopyByBlockOff,
+  partsCopyEdits,
+  partsCopyNeedsWholePage,
+  planClosingEdits,
+  staleCopyHeld,
+  takesPartsCopyByBlock,
+  withLaterEdits,
+  type ClosingEditsPlan,
+  type ClosingEditsRead,
+  type EditedNode,
+} from "@mrnote/core/web/lib/autorecover-closing-edits.ts";
 import { closingBlockChanges, closingEditsBody, newClosingEditsId, noteClosingEditsSent, takeLandedClosingEdits } from "@mrnote/core/web/lib/page-closing-edits.ts";
 import { sendPageClosingEdits, type PageClosingEditsRequest } from "@mrnote/core/web/lib/page-collab-sdk.ts";
 import type { PageContentDocument } from "@mrnote/core/web/hooks/usePageContentSync.ts";
-import { mergeCanonicalBlocks, sameAuthoredBlock, sameAuthoredBody } from "@mrnote/core/web/lib/collab/canonical-block-merge.ts";
+import { grownByTyping, mergeCanonicalBlocks, sameAuthoredBlock, sameAuthoredBody } from "@mrnote/core/web/lib/collab/canonical-block-merge.ts";
 import { documentRoomEstablished, takeDocumentRecoveryConflicts, waitForDocumentRoomEstablished } from "@mrnote/core/web/lib/collab/collab-extensions.ts";
 import { adoptRecoveredDocumentContent, buildCollabExtensions, canonicalDocumentExplicitSaveRefusal, prepareCanonicalDocumentExplicitSave, publishCanonicalDocumentAttrs, isCanonicalDocumentHistoryTransaction, hasCanonicalDocumentAuthoringTransaction, isLegacyRoomProjectionUpdate } from "@mrnote/core/web/lib/collab/collab-extensions.ts";
 import { useDocumentCausalModel } from "./native-document/useDocumentCausalModel";
@@ -507,6 +538,7 @@ import {
   documentAttrsReadingTransaction,
   type DocumentShellImportAuthorityToken,
 } from "@mrnote/core/web/components/console/editor/native-document/readOnlyTransactionAuthority.ts";
+import { dispatchDocumentAttrsKeepingView } from "./native-document/stableNodeViews";
 import {
   canonicalDocumentTransportWritable,
   canonicalSurfaceMayWrite,
@@ -530,7 +562,7 @@ import {
   flattenPagedDocumentForStorage,
   mergePagedRuntimeContinuationsJson,
 } from "@mrnote/core/web/components/console/editor/native-document/paged/serialization.ts";
-import { captureSavedPaginationProjectionInSteps, runtimeDocumentJson } from "@mrnote/core/web/__cut__/m2c7d818b46.ts";
+import { captureSavedPaginationProjectionInSteps, keptBlockJson, runtimeDocumentJson } from "@mrnote/core/web/__cut__/m2c7d818b46.ts";
 import { deferredDocumentDraft, deferredDraftAfterPartLoad } from "@mrnote/core/web/components/console/editor/deferredDocumentDraft.ts";
 import { changedBlockPieces, lastMergeRefusal, mergedPartTransaction, partSheetsOfView, serializeViewParts, viewBlockIdsOf, type PartSerializations } from "@mrnote/core/web/components/console/editor/native-document/documentPartMerge.ts";
 import { splitPieceRoot } from "@mrnote/core/web/components/console/editor/native-document/paged/paginationProjectionKeys.ts";
@@ -629,6 +661,7 @@ import {
 } from "@mrnote/core/web/components/console/editor/documentSynchronizedScrolling.ts";
 import PageSaveConflictBanner from "@mrnote/core/web/components/notebook/PageSaveConflictBanner.tsx";
 import WindowNotice from "@mrnote/core/web/components/notebook/WindowNotice.tsx";
+import RecoveredCopiesNotice from "@mrnote/core/web/components/notebook/RecoveredCopiesNotice.tsx";
 import windowNoticeStyles from "@mrnote/core/web/components/notebook/DocumentIssueNotice.module.css";
 
 import "katex/dist/katex.min.css";
@@ -698,7 +731,6 @@ export {
 import { DOCUMENT_OFFICE_DATA, documentEditorBaseExtensions, documentLowlight } from "./native-document/paged/documentEditorExtensions";
 import { PREVIEW_PAGE_WIDTH_INSET_PX, usePreviewPageFitZoom } from "./native-document/paged/usePreviewPageFitZoom";
 import { usePagedSurfaceZoomReserve } from "./native-document/paged/usePagedSurfaceZoomReserve";
-import { pageInterfaceLocale } from "@mrnote/core/web/lib/i18n/content-locale.ts";
 import { type DocumentView, type DocumentViewEventDetail } from "./native-document/views/documentViews";
 import { watchMobileWebObjects } from "@mrnote/core/web/lib/docs/mobile-web-fit.ts";
 
@@ -884,6 +916,9 @@ function documentBlockPosition(editor: Editor, blockId: string): number | null {
  * updates before it is compared: a save takes seconds under load, and what the
  * closing tab sent and what the copy says are the same edit. */
 const AUTORECOVER_CLOSING_SAVE_WAIT_MS = 15_000;
+
+
+const AUTORECOVER_UNDELIVERED_AFTER_MS = 5_000;
 /** A closing tab's save not in the page this long after it closed is not
  * coming (a closing request unheard of after as long is taken as lost with its
  * window, lib/page-closing-edits). */
@@ -891,9 +926,35 @@ const DOCS_CLOSING_SAVE_HEARD_MS = 8_000;
 /** Word a tab leaves, as it closes with a save on its way, for the next view
  * of the page (localStorage: written synchronously, as a closing tab must). */
 const DOCS_CLOSING_SAVE_KEY = "mrai.docs.closingSave:";
-function noteDocsClosingSave(pageId: string): void {
+
+
+
+const DOCS_CLOSING_SAVE_BASE_KEY = "mrai.docs.closingSaveBase:";
+function noteDocsClosingSave(pageId: string, baseVersion?: number): void {
   assertPageKey(pageId, "NoteEditor noteDocsClosingSave");
   try { window.localStorage.setItem(DOCS_CLOSING_SAVE_KEY + pageId, String(Date.now())); } catch { /* best effort */ }
+  try {
+    if (typeof baseVersion === "number" && Number.isSafeInteger(baseVersion) && baseVersion > 0) {
+      window.localStorage.setItem(DOCS_CLOSING_SAVE_BASE_KEY + pageId, String(baseVersion));
+    } else window.localStorage.removeItem(DOCS_CLOSING_SAVE_BASE_KEY + pageId);
+  } catch { /* best effort */ }
+}
+/** Every top-level block of `copy` is in `view` as it is (by its JSON): the
+ * copy holds no block the view lacks. False when either is not a document. */
+function documentBlocksHeldBy(view: unknown, copy: unknown): boolean {
+  const blocksOf = (doc: unknown) => (doc && typeof doc === "object" && Array.isArray((doc as { content?: unknown }).content)
+    ? (doc as { content: unknown[] }).content : null);
+  const viewBlocks = blocksOf(view);
+  const copyBlocks = blocksOf(copy);
+  if (!viewBlocks || !copyBlocks || !copyBlocks.length) return false;
+  const have = new Set(viewBlocks.map((block) => JSON.stringify(block)));
+  return copyBlocks.every((block) => have.has(JSON.stringify(block)));
+}
+function readDocsClosingSaveBase(pageId: string): number | null {
+  try {
+    const value = Number(window.localStorage.getItem(DOCS_CLOSING_SAVE_BASE_KEY + pageId));
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  } catch { return null; }
 }
 function readDocsClosingSave(pageId: string): number | null {
   try {
@@ -903,6 +964,7 @@ function readDocsClosingSave(pageId: string): number | null {
 }
 function clearDocsClosingSave(pageId: string): void {
   try { window.localStorage.removeItem(DOCS_CLOSING_SAVE_KEY + pageId); } catch { /* best effort */ }
+  try { window.localStorage.removeItem(DOCS_CLOSING_SAVE_BASE_KEY + pageId); } catch { /* best effort */ }
 }
 /** What one document page holds (server `MAX_DOCUMENT_JSON_BYTES`). */
 const DOCUMENT_PAGE_MAX_JSON_BYTES = 12 * 1024 * 1024 + 512 * 1024;
@@ -2743,6 +2805,11 @@ export default function NoteEditor({
   // deferred to a trailing-edge timer; readers that need the freshest
   // content synchronously call flushPendingContentSerialize() first.
   const pendingSerializeRef = useRef<(() => void) | null>(null);
+  // Told of each change of the document a person here made (onUpdate, past its
+  // housekeeping returns): a later part coming in meanwhile counts it
+  // (document-page-parts noteAuthoredChange). A ref set after the parts hook
+  // and read only inside the editor's own callback, never while rendering.
+  const documentPartsAuthoredChangeRef = useRef<(() => void) | null>(null);
   // Interim Safari IME transactions contain the visible pinyin pre-edit, not
   // document content. Keep their latest serialization separate so neither
   // autosave nor an explicit flush can persist it before compositionend.
@@ -3061,7 +3128,20 @@ export default function NoteEditor({
   // one room (the canonical bridge) or held as parts (adoptDraftIntoParts);
   // false until it can be (set below, once the parts view is known).
   const adoptKeptDocumentRef = useRef<(content: unknown, sameBase: boolean, base?: unknown,
-    options?: { baseOnlyIfHeld?: boolean; fallbackBaseContent?: unknown; partialView?: boolean }) => boolean>(() => false);
+    options?: { baseOnlyIfHeld?: boolean; fallbackBaseContent?: unknown; partialView?: boolean;
+      /** Blocks of `base` the draft took out (a closed tab's closing edits):
+       * kept in a partial draft's base, so each goes where the view still
+       * holds it as it was. */
+      removes?: readonly string[] }) => boolean>(() => false);
+  /** Every part of a page held as parts read into the view (set below). */
+  const loadAllDocumentPartsRef = useRef<() => Promise<boolean>>(async () => false);
+  /** A parts view's own AutoRecover copy, made on the stored body of a page
+   * held as parts, as edits by block against that body once every part is
+   * read in (partsCopyEdits); null when it cannot be said so (set below). */
+  const partsCopyAsEditsRef = useRef<(content: unknown, madeOn: unknown, stop: () => boolean) => Promise<ClosingEditsRead | null>>(
+    async () => null);
+  /** An offered copy restored into a page held as parts (set below): true once it is in the view. */
+  const restoreCopyIntoPartsRef = useRef<(copy: AutoRecoverCopy) => Promise<boolean>>(async () => false);
   // This view's unsaved edits, kept aside as the page is read again held as
   // parts (set below; see keepDocumentForParts).
   const keepDocumentForPartsRef = useRef<(force: boolean) => boolean>(() => false);
@@ -3136,6 +3216,7 @@ export default function NoteEditor({
   // The page saves a parts document's body (the draft's first part,
   // `useDocumentPageParts` below); its later parts are saved on their own.
   const documentPartsPublishRef = useRef<(() => void) | null>(null);
+  const documentPartsBodyAwaitedRef = useRef<() => boolean>(() => false);
   const documentPartsPrepareRef = useRef<((content: Record<string, unknown>) => Record<string, unknown> | null | undefined) | null>(null);
   // A draft the parts could not take yet (prepareContent: not yet) is saved
   // again a moment later, from the view as it is then (set below).
@@ -3146,6 +3227,9 @@ export default function NoteEditor({
   // The page's body as last read or saved (set below, with the title).
   const documentPartsStoredBodyRef = useRef<unknown>(null);
   const documentPartsCutSaidMeantRef = useRef<() => boolean>(() => false);
+  // The drafts they could not take yet: a save of one sent nothing, and what
+  // it answers (the page as it was) is no receipt of it.
+  const documentPartsNotTakenRef = useRef(new WeakSet<object>());
   const prepareDocumentPartsDraft = useCallback((draft: PageDocumentDraft): PageDocumentDraft => {
     const prepare = documentPartsPrepareRef.current;
     const content = draft.content_json;
@@ -3166,9 +3250,11 @@ export default function NoteEditor({
     }
     const prepared = prepare(content as Record<string, unknown>);
     if (prepared === undefined) {
+      documentPartsNotTakenRef.current.add(content);
       documentPartsSaveLaterRef.current();
       return {};
     }
+    documentPartsNotTakenRef.current.delete(content);
     if (prepared === null) {
       // The body's room holds it (and saves it): the page's save has nothing
       // of the body to send, and must send nothing: the stored body it knows
@@ -3273,6 +3359,9 @@ export default function NoteEditor({
     // including the run's last save that lands as the draft settles.
     followsRemoteContent: agentDraftFollowing,
     prepareDraft: prepareDocumentPartsDraft,
+    // A body drafted before the body's room saved a newer one is not sent:
+    // the view is drafted again (the room holding it now, nothing of the body).
+    redraftPreparedContent: () => documentPartsSaveLaterRef.current(),
     onSaveRefused: onDocumentSaveRefused,
   });
   // (the page row the editor holds names its variant too: a meeting's page whichever way it was read)
@@ -4137,6 +4226,47 @@ export default function NoteEditor({
   // last state, what the room held beyond the stored page): offered to the
   // reader to restore or delete.
   const [docsOfferedCopies, setDocsOfferedCopies] = useState<AutoRecoverCopy[]>([]);
+  /** Offered copies restored into the view, deleted once the page is saved with them. */
+  const restoredCopiesAwaitingSaveRef = useRef(new Set<string>());
+  // Another page in this editor: its watches stop (the copies stay, offered again).
+  useEffect(() => () => { restoredCopiesAwaitingSaveRef.current = new Set(); }, [pageId]);
+  /** A restored copy is deleted only once the server holds what it brought in:
+   * a whole page, a save acknowledged since and nothing unsaved; a page held as
+   * parts, no part room (nor the body) with an update the server has not
+   * acknowledged (its rooms carry the restored words, and autosave's "saved"
+   * does not speak for them). Whenever the edits read as undelivered (a room
+   * out of reach, the API away, offline, edits held unsaved 5 s with no
+   * acknowledgement: autoRecoverUndeliveredRef) it waits; a tab gone
+   * meanwhile leaves the copy, offered again at the next opening. Asked every
+   * 2 s for up to 10 min. */
+  const watchRestoredCopyStored = (slot: string, what: "copy" | "edits" | "both" = "copy") => {
+    const ackAtRestore = docsLastAckRef.current;
+    const page = pageId;
+    const parts = documentPartsPageRef.current;
+    let asks = 0;
+    const timer = window.setInterval(() => {
+      asks += 1;
+      if (asks > 300 || !restoredCopiesAwaitingSaveRef.current.has(slot)) {
+        window.clearInterval(timer);
+        return;
+      }
+      const stored = restoredCopyHeldByServer({
+        undelivered: autoRecoverUndeliveredRef.current(),
+        saveComing: autoRecoverSaveComingRef.current(),
+        parts,
+        partsHoldNothing: docsPartsHoldsNothingRef.current ? docsPartsHoldsNothingRef.current() : null,
+        ackSinceRestore: docsLastAckRef.current != null && docsLastAckRef.current !== ackAtRestore,
+      });
+      if (!stored || !page) return;
+      window.clearInterval(timer);
+      restoredCopiesAwaitingSaveRef.current.delete(slot);
+      // A closed tab's closing edits put into the view: their record goes
+      // here, once the server holds them (its stored copy went before them).
+      // A parts view's own copy merged by block (partsCopyEdits): both.
+      if (what !== "copy") forgetAutoRecoverClosingEdits(page, slot);
+      if (what !== "edits") void deleteAutoRecoverCopy(page, slot);
+    }, 2_000);
+  };
   useEffect(() => { setDocsOfferedCopies([]); }, [pageId]);
   // Blocks a merge kept twice (the page's and the merged-in copy's): said in
   // the status area, never asked first; each can be found, and either one
@@ -5205,6 +5335,10 @@ export default function NoteEditor({
           if (waiting !== pendingSerializeRef.current) traceDocsHandover({ step: "deferred-draft-reads-live" });
           return;
         }
+        // Any other change of the document that is not a part's room bringing
+        // its members' words (document-part-merge): a key, a paste, an AI
+        // edit landing, Undo. A part on its way in counts it as this member's.
+        if (transaction?.getMeta(READ_ONLY_TRUSTED_MUTATION_META) !== "document-part-merge") documentPartsAuthoredChangeRef.current?.();
         // A real change of the document, this person's or a collaborator's: a desk picture of it is out of date
         // (lib/desk-window-unload DESK_CONTENT_EDITED_EVENT; its pagination and line boxes do not count).
         announceDeskContentEdited(ed.view?.dom);
@@ -5477,6 +5611,22 @@ export default function NoteEditor({
     pageId,
     editorHydrated && !previewMode && !guestMode,
   );
+  // How long this page took to take input, and its longest frame of the
+  // minute after, as buckets for the 监控 page (lib/docs-first-editable-report):
+  // timed from this window's open, or from the file being taken for a page an
+  // import is making (whose first-pages preview may have counted it already).
+  useEffect(() => {
+    if (!pageId || previewMode || guestMode) return;
+    docsOpenStarted(pageId, { importEntryId: readLocalFilePreviewForPage(pageId)?.id ?? null });
+  }, [guestMode, pageId, previewMode]);
+  useEffect(() => {
+    if (!editorSurfaceEditable || !pageId || previewMode || guestMode || !isUsableEditor(editor)) return;
+    let blocks = 0;
+    (editor as unknown as Editor).state.doc.forEach((sheet) => {
+      blocks += sheet.childCount;
+    });
+    docsBecameEditable(pageId, { blocks, parts: documentPartsPage ? null : 1 });
+  }, [documentPartsPage, editor, editorSurfaceEditable, guestMode, pageId, previewMode]);
   // An import's first pages stay over this editor, editable, until it takes
   
   // lib/document-import/editable-first-pages): its first layout runs with the
@@ -5888,10 +6038,12 @@ export default function NoteEditor({
         const view = viewOf();
         if (!view) return;
         const tr = documentAttrsReadingTransaction(view.state, attrs, pageDocumentJsonEquals);
-        if (tr) view.dispatch(tr);
+        // (Document attributes alone: the pages' DOM is not built again for them.)
+        if (tr) dispatchDocumentAttrsKeepingView(view, tr);
       },
       bodySaved: (contentVersion) => autosave.noteVersionSavedElsewhere(contentVersion),
       settled: () => documentPartRoomsSettledRef.current(),
+      unsettled: () => localSaveGenerationRef.current.dirty,
       presence: (bytes) => documentPartPresenceRef.current?.receive(bytes),
       joined: () => documentPartPresenceRef.current?.noteSelection(),
     };
@@ -6036,7 +6188,9 @@ export default function NoteEditor({
     documentPartsPrepareRef.current = documentPartsPage ? documentParts.prepareContent : null;
     documentPartsCutSaidMeantRef.current = documentParts.bodyCutSaidMeant;
     documentPartsPublishRef.current = documentPartsPage ? documentParts.publishEdits : null;
-  }, [documentParts.bodyCutSaidMeant, documentParts.prepareContent, documentParts.publishEdits, documentPartsPage]);
+    documentPartsBodyAwaitedRef.current = documentPartsPage ? documentParts.bodyRoomAwaited : () => false;
+    documentPartsAuthoredChangeRef.current = documentPartsPage ? documentParts.noteAuthoredChange : null;
+  }, [documentParts.bodyCutSaidMeant, documentParts.bodyRoomAwaited, documentParts.noteAuthoredChange, documentParts.prepareContent, documentParts.publishEdits, documentPartsPage]);
   useEffect(() => {
     setDocumentPartsBlocked(documentPartsPage && documentParts.state.blocked !== null);
   }, [documentParts.state.blocked, documentPartsPage]);
@@ -6232,7 +6386,8 @@ export default function NoteEditor({
         // An attribute whose default is unset (documentDates) goes back to
         // unset: null would be a value this view then states.
         const spec = activeEditor.schema.topNodeType.spec.attrs?.[key];
-        const defaultValue = isRoomStatedDocumentAttr(key) ? spec?.default : spec?.default ?? null;
+        const unset = isRoomStatedDocumentAttr(key) || (spec !== undefined && Object.hasOwn(spec, "default") && spec.default === undefined);
+        const defaultValue = unset ? spec?.default : spec?.default ?? null;
         setAttr(key, defaultValue);
       }
       if (!changed) return;
@@ -6403,6 +6558,8 @@ export default function NoteEditor({
   // page must always save; Spreadsheet has kept such copies since 10-0x).
   const autoRecoverEnabled = Boolean(pageId) && !previewMode && !guestMode;
   const autoRecoverReadRef = useRef<Promise<AutoRecoverCopy[]> | null>(null);
+  /** The reading of the page's earlier copies that has answered (autoRecoverReadRef once it has). */
+  const autoRecoverReadSettledRef = useRef<Promise<AutoRecoverCopy[]> | null>(null);
   const autoRecoverCheckedRef = useRef(false);
   const autoRecoverRunRef = useRef<{ cancelled: boolean } | null>(null);
   const autoRecoverBaseRef = useRef(0);
@@ -6419,19 +6576,127 @@ export default function NoteEditor({
   // While the pen writes every copy waits for its pause, as the save does: a
   // note's first copy of a visit is not yet known to be costly (390 ms under
   // the pen on a 3,000-stroke note).
+  // The server is not taking this page's edits (its saves failing, its room
+  // unreachable, the browser offline): the copy is the only place they are,
+  // and it is written within a second, not after a pause and a save that
+  // never comes (autorecover-store AUTORECOVER_UNDELIVERED_INTERVAL_MS; r3d
+  
+  const autoRecoverUndeliveredRef = useRef<() => boolean>(() => false);
+  // Not only what the transport says: a page held as parts saves through its
+  // part rooms, and neither the page room's state nor the save's error said
+  
+  // after six keys). Edits held unsaved this long with no save acknowledged
+  // meanwhile are taken as not delivered, whatever the way.
+  const autoRecoverUnsavedRef = useRef<{ since: number | null; ack: unknown }>({ since: null, ack: null });
+  autoRecoverUndeliveredRef.current = () => {
+    if (autoRecoverClosingFixOff()) return false;
+    if (autosave.error || autosave.notConnected || (typeof navigator !== "undefined" && navigator.onLine === false) ||
+        apiUnreachableSince() !== null) return true;
+    const unsaved = autoRecoverUnsavedRef.current;
+    // A page held as parts: its rooms carry the edits, and "nothing dirty"
+    // of the page's own save says nothing of them. A part room (or the body)
+    // holding an update the server has not acknowledged is edits held too
+    
+    // never read as undelivered, and their copy waited as for a healthy save).
+    let partsHold = false;
+    try { partsHold = docsPartsHoldsNothingRef.current ? !docsPartsHoldsNothingRef.current() : false; } catch { partsHold = false; }
+    const holding = autosave.isDirty || autosave.isSaving || partsHold ||
+      (localSaveGenerationRef.current.pageId === pageId && localSaveGenerationRef.current.dirty);
+    const ack = autosave.lastSaveAcknowledgement ?? null;
+    if (!holding || ack !== unsaved.ack) {
+      unsaved.ack = ack;
+      unsaved.since = holding ? Date.now() : null;
+      return false;
+    }
+    unsaved.since ??= Date.now();
+    return Date.now() - unsaved.since >= AUTORECOVER_UNDELIVERED_AFTER_MS;
+  };
   const autoRecoverSaveComingRef = useRef<() => boolean>(() => false);
   autoRecoverSaveComingRef.current = () => autosave.isDirty || autosave.isSaving ||
     (localSaveGenerationRef.current.pageId === pageId && localSaveGenerationRef.current.dirty);
+  // The blocks the reader's own changes touched since the page's last stored
+  // copy, each as it was before (lib/autorecover-closing-edits): what a
+  // closing tab keeps when the page is too large to keep whole. Not the
+  // blocks that differ from that copy: a page held as parts reads parts in
+  // as it goes, every block of them differed, and a 30 MB page's closing copy
+  // was too large to keep -- the two keys typed after its last copy were in
+  
+  // built anew under the window still closes with what the one before held.
+  const closingEditsTrackerRef = useRef<{ pageId: string | null; tracker: EditedBlocksTracker<EditedNode> }>(
+    { pageId: null, tracker: new EditedBlocksTracker<EditedNode>() });
+  if (closingEditsTrackerRef.current.pageId !== (pageId ?? null)) {
+    closingEditsTrackerRef.current = { pageId: pageId ?? null, tracker: new EditedBlocksTracker<EditedNode>() };
+  }
+  const readClosingEdits = useCallback((current?: unknown): ClosingEditsRead | { unsure: string } | null => {
+    const tracker = closingEditsTrackerRef.current.tracker;
+    // A change touched a block that could not be named (its kind is counted):
+    // the closing copy is written as before (the blocks that differ from the
+    // stored copy).
+    const unsure = tracker.unsure;
+    if (unsure !== null) return { unsure };
+    const edited = tracker.edited();
+    if (!edited.length) return { blocks: [], removed: [] };
+    const content = current && typeof current === "object" ? current : readLiveDocumentForSaveBase();
+    const blocks = content && Array.isArray((content as { content?: unknown }).content)
+      ? (content as { content: unknown[] }).content : null;
+    if (!blocks) return null;
+    // Each block as it was, in the form the page is saved in: the pieces the
+    // layout held it in then, read as one small document (a block cut across
+    // sheets is joined again, as the save joins it).
+    const was = new Map<string, unknown>();
+    try {
+      const pieces: unknown[] = [];
+      for (const item of edited) for (const node of item.base ?? []) pieces.push(keptBlockJson(node as unknown as ProseMirrorNode));
+      const normalized = pieces.length ? saveBaseNormalizeRef.current?.({ type: "doc", content: pieces }) ?? null : null;
+      const before = normalized && Array.isArray((normalized as { content?: unknown }).content)
+        ? (normalized as { content: unknown[] }).content : [];
+      for (const block of before) {
+        const id = closingEditBlockId(block);
+        if (id !== null && !was.has(id)) was.set(id, block);
+      }
+    } catch {
+      was.clear();
+    }
+    // null: made by these changes; undefined: there before, its form not read.
+    const editedFrom = new Map<string, unknown | null | undefined>(
+      edited.map((item): [string, unknown | null | undefined] => [item.id, item.base === null ? null : was.get(item.id)]));
+    // A block named that the saved form does not hold, while the view still
+    // holds a node of that id: a piece named otherwise than the save joins
+    // it. Not said to be taken out -- the blocks cannot be said.
+    const savedIds = new Set(blocks.map(closingEditBlockId));
+    const absent = edited.filter((item) => !savedIds.has(item.id));
+    if (absent.length) {
+      const live = saveBaseEditorRef.current?.state?.doc as unknown as EditedNode | undefined;
+      const held = live && typeof live.child === "function"
+        ? new Set(documentBlockNodes(live, "pageBlock").map(closingEditBlockId)) : null;
+      if (!held || absent.some((item) => held.has(item.id))) return { unsure: "piece" };
+    }
+    // Every block touched reads as it was before: nothing to keep (null is
+    // "cannot be said by block" to the store).
+    return closingEditsOf(blocks, editedFrom,
+      (left, right) => JSON.stringify(left) === JSON.stringify(right) || sameAuthoredBlock(left, right)) ?? { blocks: [], removed: [] };
+  }, [readLiveDocumentForSaveBase]);
+  useEffect(() => {
+    if (!autoRecoverEnabled || !pageId) return undefined;
+    const tracker = closingEditsTrackerRef.current.tracker;
+    return noteAutoRecoverClosingEditsSource(pageId, {
+      read: readClosingEdits,
+      cut: () => tracker.cut(),
+      stored: (token) => tracker.stored(token),
+      clear: () => tracker.clear(),
+    });
+  }, [autoRecoverEnabled, pageId, readClosingEdits]);
   useEffect(() => {
     if (!autoRecoverEnabled || !pageId) return undefined;
     autoRecoverCheckedRef.current = false;
     const reading = listAutoRecoverCopies(pageId).catch(() => [] as AutoRecoverCopy[]);
     autoRecoverReadRef.current = reading;
+    void reading.then(() => { autoRecoverReadSettledRef.current = reading; });
     return () => { if (autoRecoverReadRef.current === reading) autoRecoverReadRef.current = null; };
   }, [autoRecoverEnabled, pageId]);
   useEffect(() => {
     if (!editor || !autoRecoverEnabled || !pageId) return undefined;
-    const onTransaction = ({ transaction }: { transaction: { docChanged: boolean; getMeta(key: unknown): unknown } }) => {
+    const onTransaction = ({ transaction }: { transaction: { docChanged: boolean; getMeta(key: unknown): unknown; before?: unknown } }) => {
       // An Undo is the reader's change too, whichever history carried it: a
       // copy that stopped at the edit it undid brought that edit back on reopen.
       // So is a change kept out of Undo that is theirs to save (a meeting
@@ -6441,10 +6706,26 @@ export default function NoteEditor({
         undoRedo: sync?.isUndoRedoOperation === true,
         canonicalHistory: () => isCanonicalDocumentHistoryTransaction(editor),
       })) return;
+      // The blocks this change left other than they were (and what its
+      // appended maintenance made of them), each named by the id it is saved
+      // as: the closing edits. Noted from the first change of the page's
+      // first seconds, whether or not its earlier copies have been read yet.
+      // A block that cannot be named is said so, by kind (the closing copy is
+      // then written as before).
+      const tracker = closingEditsTrackerRef.current.tracker;
+      try {
+        const before = transaction.before as EditedNode | undefined;
+        const after = (editor as unknown as { state?: { doc?: EditedNode } }).state?.doc;
+        if (before && after && typeof before.child === "function" && typeof after.child === "function") {
+          const touched = changeTouches(before, after, "pageBlock");
+          tracker.touch(touched.ids, touched.baseOf, touched.unsure);
+        } else tracker.touch([], () => null, "document");
+      } catch {
+        tracker.touch([], () => null, "document");
+      }
       const reading = autoRecoverReadRef.current;
       if (!reading) return;
-      // Nothing is written over an earlier session's copies before they were read.
-      void reading.then(() => noteAutoRecoverChange(pageId, () => {
+      const build = () => {
         const content = readLiveDocumentForSaveBase();
         if (!content) return null;
         // The save on its way when this copy is written: if the tab goes
@@ -6461,10 +6742,20 @@ export default function NoteEditor({
         return {
           payload: { content, ...(Object.keys(extra).length ? { extra } : {}) },
           baseContentVersion: autoRecoverBaseRef.current,
-          reason: "unsaved",
+          reason: "unsaved" as const,
         };
-      }, () => inkWritingActive() ||
-        (autoRecoverCopyCost(pageId) >= AUTORECOVER_COSTLY_COPY_MS && autoRecoverSaveComingRef.current())));
+      };
+      // The page's earlier copies are still being read (its first seconds, a
+      // large page's longer): the change is kept should the tab close now,
+      // though its own copy is written only once they are read.
+      if (autoRecoverReadSettledRef.current !== reading) noteAutoRecoverEarlyChange(pageId, build);
+      // Nothing is written over an earlier session's copies before they were read.
+      void reading.then(() => noteAutoRecoverChange(pageId, build, () => inkWritingActive() || (!autoRecoverUndeliveredRef.current() &&
+        autoRecoverCopyCost(pageId) >= AUTORECOVER_COSTLY_COPY_MS && autoRecoverSaveComingRef.current()),
+      () => autoRecoverUndeliveredRef.current(),
+      // Written within three seconds of the last change whatever the save is
+      // doing (AUTORECOVER_START_WITHIN_MS); a pen on the page is the one wait left as it was.
+      () => !inkWritingActive()));
     };
     editor.on("transaction", onTransaction as never);
     return () => { editor.off("transaction", onTransaction as never); };
@@ -6524,22 +6815,53 @@ export default function NoteEditor({
       const closedSlot = landedClosing?.tab ? `current:${landedClosing.tab}` : null;
       const copies = closedSlot ? read.filter((copy) => copy.slot !== closedSlot) : read;
       if (closedSlot && copies.length !== read.length) void deleteAutoRecoverCopy(pageId, closedSlot);
+      // ...its closing edits too: the request that landed carried them.
+      if (closedSlot) forgetAutoRecoverClosingEdits(pageId, closedSlot);
       const offered: AutoRecoverCopy[] = [];
-      const offer = async (copy: AutoRecoverCopy, entry: { content: unknown; base: unknown; version: number }) => {
+      // Closing edits (the blocks a tab's reader changed after its last stored
+      // copy) that went with their copy into an offer, or into the view.
+      const editsSettled = new Set<string>();
+      // A parts view's own copies said by block (partsCopyAsEdits): put in with the closing edits below.
+      const copyEdits = new Map<string, ClosingEditsRead>();
+      const sameBlock = (left: unknown, right: unknown) =>
+        JSON.stringify(left) === JSON.stringify(right) || sameAuthoredBlock(left, right);
+      const blocksOfBody = (body: unknown): unknown[] | null => {
+        const blocks = body && typeof body === "object" ? (body as { content?: unknown }).content : null;
+        return Array.isArray(blocks) ? blocks : null;
+      };
+      const offer = async (copy: AutoRecoverCopy, entry: { content: unknown; base: unknown; version: number }, editsAlone = false) => {
+        // A copy offered is offered as its tab left it: with the blocks changed
+        // after it was written laid on it (two notices for one closing said
+        // the same words twice, the second without the first's).
+        const edits = !editsAlone && copy.closingEdits && !editsSettled.has(copy.slot) ? copy.closingEdits : null;
+        const blocks = edits && entry.content && typeof entry.content === "object" ? (entry.content as { content?: unknown }).content : null;
+        const laid = edits && Array.isArray(blocks) ? closingEditsOnto(blocks, edits) : null;
+        const content = laid ? { ...(entry.content as Record<string, unknown>), content: laid } : entry.content;
         const slot = await setAsideAutoRecoverCopy(pageId, {
-          payload: { content: entry.content as Record<string, unknown>,
+          payload: { content: content as Record<string, unknown>,
             ...(entry.base ? { extra: { [AUTORECOVER_BASE_KEY]: entry.base } } : {}) },
           baseContentVersion: entry.version, reason: "kept-server-version",
         }).catch(() => null);
         if (!slot) return false;
-        offered.push({ ...copy, slot, reason: "kept-server-version", stale: false,
-          payload: { content: entry.content as Record<string, unknown>, ...(entry.base ? { extra: { [AUTORECOVER_BASE_KEY]: entry.base } } : {}) },
+        if (laid || editsAlone) {
+          editsSettled.add(copy.slot);
+          forgetAutoRecoverClosingEdits(pageId, copy.slot);
+        }
+        // (the offer is a set-aside copy of its own: the closing edits are in it, or it is them)
+        const { closingEdits: _closingEdits, editsOnly: _editsOnly, ...offeredFrom } = copy;
+        void _closingEdits;
+        void _editsOnly;
+        offered.push({ ...offeredFrom, slot, reason: "kept-server-version", stale: false,
+          payload: { content: content as Record<string, unknown>, ...(entry.base ? { extra: { [AUTORECOVER_BASE_KEY]: entry.base } } : {}) },
           baseContentVersion: entry.version });
         if (!run.cancelled) setDocsOfferedCopies([...offered]);
         return true;
       };
       for (const copy of copies) {
         if (run.cancelled) return;
+        // A tab's closing edits with no stored copy: no page to merge whole.
+        // They go in by block after the copies (below).
+        if (copy.editsOnly) continue;
         // This tab's own whole view, kept as the page was read again as parts
         // (keepDocumentForParts): the handover merges it, and deletes it once
         // it has. Merged here as well, the same words went in twice -- a copy
@@ -6567,7 +6889,8 @@ export default function NoteEditor({
           stored = await notebookSDK.getPage(pageId, { cache: "no-store" }).catch(() => null);
           if (run.cancelled) return;
           const landed = closingSaveAt !== null && typeof stored?.content_version === "number" &&
-            stored.content_version > copy.baseContentVersion;
+            stored.content_version > Math.max(copy.baseContentVersion,
+              (autoRecoverClosingFixOff() ? null : readDocsClosingSaveBase(pageId)) ?? 0);
           if ((stored && sameAuthoredBody(stored.content_json, copy.payload.content)) ||
               (landed && Date.now() >= copy.savedAt + 3_000) || Date.now() >= waitUntil) break;
           await new Promise((resolve) => window.setTimeout(resolve, 1_000));
@@ -6588,11 +6911,55 @@ export default function NoteEditor({
         // Not landed (or a page the Undo left as it was): the copy is not
         // merged unasked either -- it is kept aside and offered.
         if (copy.stale && closingSaveAt !== null) {
-          const landedNow = typeof stored?.content_version === "number" && stored.content_version > copy.baseContentVersion;
-          const held = Boolean(stored && sameAuthoredBody(stored.content_json, copy.payload.content));
-          if (landedNow || held || await offer(copy, {
+          // Landed: the page moved past what the tab held as it closed (an
+          // older copy's base is passed by any save it made before then).
+          const closedOn = autoRecoverClosingFixOff() ? null : readDocsClosingSaveBase(pageId);
+          const landedNow = typeof stored?.content_version === "number" &&
+            stored.content_version > Math.max(copy.baseContentVersion, closedOn ?? 0);
+          let held = Boolean(stored && sameAuthoredBody(stored.content_json, copy.payload.content));
+          // A page held as parts: its stored body is never the whole copy.
+          // The view opened on the stored page (its parts read in) holding
+          // every block of the copy as it is says the copy has nothing the
+          // page lacks -- it was offered as "recovered" with nothing in it
+          
+          // A page past the version the tab closed on is not proof that its
+          // closing save is what landed: a save it sent before the server
+          
+          // 1835740d: the save before the outage landed as v3 unanswered, the
+          // tab closed on v2 with six keys of the outage in its copy, and the
+          // copy was dropped as landed). Landed or not, a copy whose blocks
+          // the view does not hold is offered, never dropped unseen; the cost
+          // is an Undo made just before closing offered back once.
+          // `window.__docsStaleLandedDropOff = true`: dropped when landed (old).
+          const dropLanded = landedNow && (autoRecoverClosingFixOff() ||
+            (window as Window & { __docsStaleLandedDropOff?: boolean }).__docsStaleLandedDropOff === true);
+          // ...or holding it as its tab left it: the blocks changed after the
+          // copy was written laid on it (copyWithEditsHeldBy). The copy was
+          // written before the last keys, the closing save that carried them
+          // landed, and the page held them all -- offered, the copy was a
+          
+          // are then settled with it.
+          
+          const laidEdits = copy.closingEdits && !editsSettled.has(copy.slot) && editorHydratedRef.current ? copy.closingEdits : null;
+          let heldWithEdits = false;
+          for (let tries = 0; !held && !dropLanded && !autoRecoverClosingFixOff() && tries < 20 && !run.cancelled; tries += 1) {
+            const view = readLiveDocumentForSaveBase();
+            const seen = staleCopyHeld(blocksOfBody(view), blocksOfBody(copy.payload.content), laidEdits, sameBlock,
+              !documentPartsPageRef.current);
+            heldWithEdits = seen === "with-edits";
+            held = seen !== null;
+            if (!held) await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+          }
+          if (run.cancelled) return;
+          if (heldWithEdits) {
+            editsSettled.add(copy.slot);
+            forgetAutoRecoverClosingEdits(pageId, copy.slot);
+          }
+          const offered = !dropLanded && !held && await offer(copy, {
             content: copy.payload.content, base: copy.payload.extra?.[AUTORECOVER_BASE_KEY] ?? null, version: copy.baseContentVersion,
-          })) void deleteAutoRecoverCopy(pageId, copy.slot);
+          });
+          noteAutoRecoverOutcome(`event=reopen result=${held ? (heldWithEdits ? "stale-held edits=laid" : "stale-held") : dropLanded ? "stale-dropped-landed" : offered ? (landedNow ? "stale-offered-landed" : "stale-offered") : "stale-kept"}`);
+          if (dropLanded || held || offered) void deleteAutoRecoverCopy(pageId, copy.slot);
           if (run.cancelled) return;
           continue;
         }
@@ -6621,13 +6988,40 @@ export default function NoteEditor({
               void (saveSettledCurrentDocumentRef.current?.() ?? autosave.saveNow());
             }
           }
+          noteAutoRecoverOutcome("event=reopen result=held");
           void deleteAutoRecoverCopy(pageId, copy.slot);
           continue;
         }
+        // A parts view's own copy, made on the stored body of a page held as
+        // parts: merged whole against that body, every block of the parts it
+        // had read in was new, and the merge was refused for good -- the
+        
+        // 39b-gap-35s, page e388191e: unmerged-offered). Said by block against
+        // that body once every part is read in (partsCopyEdits) and put in
+        // with the closing edits below: only where the view holds each block
+        // as it was, or as that with this tab's own words typed in since;
+        // otherwise offered, as before. Deleted once the server holds it.
+        // `window.__docsPartsCopyByBlockOff = true`: as before.
+        {
+          const sameBase = copy.baseContentVersion > 0 && copy.baseContentVersion === storedVersion;
+          const sent = copy.payload.extra?.[AUTORECOVER_SENT_KEY];
+          const madeOn = copy.payload.extra?.[AUTORECOVER_BASE_KEY];
+          if (takesPartsCopyByBlock({ partsPage: documentPartsPageRef.current, sameBase, madeOnParts: documentPartsCount(madeOn),
+            againstParts: documentPartsCount(sent && typeof sent === "object" ? sent : madeOn), closingFixOff: autoRecoverClosingFixOff() })) {
+            const derived = await partsCopyAsEditsRef.current(copy.payload.content, madeOn, () => run.cancelled).catch(() => null);
+            if (run.cancelled) return;
+            if (derived) {
+              copyEdits.set(copy.slot, derived);
+              continue;
+            }
+          }
+        }
         // The room may still be opening: try for up to 20 s.
+        let settled = false;
         for (let tries = 0; tries < 40 && !run.cancelled; tries += 1) {
           const current = readLiveDocumentForSaveBase();
           if (current && sameAuthoredBody(current, copy.payload.content)) {
+            settled = true;
             void deleteAutoRecoverCopy(pageId, copy.slot);
             break;
           }
@@ -6641,14 +7035,119 @@ export default function NoteEditor({
           const editedFromBase = !sameBase && editedFrom && typeof editedFrom === "object" ? editedFrom : undefined;
           if (adoptKeptDocumentRef.current(copy.payload.content, sameBase, sentBase ?? editedFromBase,
             sentBase ? { baseOnlyIfHeld: true, fallbackBaseContent: editedFromBase } : undefined)) {
+            settled = true;
+            noteAutoRecoverOutcome(`event=reopen result=merged base=${sameBase ? "same" : "moved"}`);
             void deleteAutoRecoverCopy(pageId, copy.slot);
             void (saveSettledCurrentDocumentRef.current?.() ?? autosave.saveNow());
             break;
           }
           await new Promise((resolve) => window.setTimeout(resolve, 500));
         }
+        // Neither merged nor shown by the view: the copy is offered, not left
+        // to the next opening unseen (a page held as parts whose copy was made
+        // on an older body than the page now has merges against no base: r3s
+        
+        // of it, or once it is kept aside as an offer.
+        // `window.__docsUnmergedCopyOfferOff = true`: left as it is (old).
+        if (!settled && !run.cancelled && !autoRecoverClosingFixOff() &&
+            (window as Window & { __docsUnmergedCopyOfferOff?: boolean }).__docsUnmergedCopyOfferOff !== true) {
+          const shown = documentBlocksHeldBy(readLiveDocumentForSaveBase(), copy.payload.content);
+          const offeredNow = !shown && await offer(copy, {
+            content: copy.payload.content, base: copy.payload.extra?.[AUTORECOVER_BASE_KEY] ?? null, version: copy.baseContentVersion,
+          });
+          noteAutoRecoverOutcome(`event=reopen result=${shown ? "unmerged-held" : offeredNow ? "unmerged-offered" : "unmerged-kept"}`);
+          if (shown || offeredNow) void deleteAutoRecoverCopy(pageId, copy.slot);
+        }
       }
       if (run.cancelled) return;
+      // What each closed tab's reader changed after its last stored copy
+      // (kept by block as it closed), once that copy is dealt with: into the
+      // view by block id, where the view holds each block as it was before
+      // those changes -- or as that with only this tab's own words typed in
+      // since, which reached the page another way. A block that reads
+      // otherwise (changed elsewhere), or is not in the page any more: none
+      // of them is put in, and they are offered. Their record goes only once
+      // the server holds them, or once they are kept aside as an offer.
+      for (const copy of copies) {
+        if (run.cancelled) return;
+        // A parts view's own copy said by block, with its tab's closing edits laid on.
+        const fromCopy = copyEdits.get(copy.slot) ?? null;
+        const later = copy.closingEdits && !editsSettled.has(copy.slot) ? copy.closingEdits : null;
+        const edits = fromCopy ? withLaterEdits(fromCopy, later) : later;
+        if (!edits) continue;
+        const viewBlocks = (): unknown[] | null => {
+          const view = readLiveDocumentForSaveBase();
+          const blocks = view ? (view as { content?: unknown }).content : null;
+          return Array.isArray(blocks) && editorHydratedRef.current ? blocks : null;
+        };
+        let plan: ClosingEditsPlan | null = null;
+        let applying: Extract<ClosingEditsPlan, { kind: "apply" }> | null = null;
+        let everyPart = false;
+        let otherwise = 0;
+        let settledAs: "held" | "merged" | null = null;
+        // The room may still be opening, and a page held as parts still reading them in: up to 30 s.
+        for (let tries = 0; tries < 60 && !run.cancelled; tries += 1) {
+          const blocks = viewBlocks();
+          const whole = !documentPartsPageRef.current || everyPart;
+          plan = applying ?? (blocks ? planClosingEdits(blocks, edits, sameBlock, grownByTyping, whole) : null);
+          if (plan?.kind === "held") { settledAs = "held"; break; }
+          if (plan?.kind === "conflict") {
+            // Read so for 10 s running (a block not in the page at all: 20 s,
+            // as long as a copy waits for its room): a view still taking in
+            // what its room holds is not yet the page.
+            otherwise += 1;
+            if (otherwise >= (plan.why === "block-gone" ? 40 : 20)) break;
+          } else {
+            otherwise = 0;
+            // A block not in the view, or a block the edits made (whose place
+            // is only sure in the whole page): every part is read in first.
+            if (plan && (plan.kind === "waits" || plan.makes.length > 0) && !whole) {
+              everyPart = await loadAllDocumentPartsRef.current().catch(() => false);
+              plan = null;
+              if (everyPart) continue;
+            } else if (plan?.kind === "apply") {
+              applying = plan;
+              if (adoptKeptDocumentRef.current(plan.content, false, plan.base, { partialView: true, removes: plan.removes })) {
+                settledAs = "merged";
+                break;
+              }
+            }
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
+        }
+        if (run.cancelled) return;
+        if (settledAs === "held") {
+          noteAutoRecoverOutcome(fromCopy ? "event=reopen result=copy-held" : "event=reopen result=edits-held");
+          forgetAutoRecoverClosingEdits(pageId, copy.slot);
+          if (fromCopy) void deleteAutoRecoverCopy(pageId, copy.slot);
+          continue;
+        }
+        if (settledAs === "merged") {
+          noteAutoRecoverOutcome(fromCopy ? "event=reopen result=copy-merged" : "event=reopen result=edits-merged");
+          void (saveSettledCurrentDocumentRef.current?.() ?? autosave.saveNow());
+          restoredCopiesAwaitingSaveRef.current.add(copy.slot);
+          watchRestoredCopyStored(copy.slot, fromCopy ? "both" : "edits");
+          continue;
+        }
+        const why = plan?.kind === "conflict" ? plan.why : plan?.kind === "waits" ? "parts-unread" : "not-taken";
+        // A parts view's own copy not put in: offered whole, as before, its closing edits laid on.
+        if (fromCopy) {
+          const offeredNow = await offer(copy, { content: copy.payload.content,
+            base: copy.payload.extra?.[AUTORECOVER_BASE_KEY] ?? null, version: copy.baseContentVersion });
+          noteAutoRecoverOutcome(`event=reopen result=${offeredNow ? "unmerged-offered" : "unmerged-kept"} why=${why}`);
+          if (offeredNow) void deleteAutoRecoverCopy(pageId, copy.slot);
+          continue;
+        }
+        if (!later) continue;
+        // Not put in: changed elsewhere, gone from the page, or a view that
+        // would not take them. Offered as they are, each new block after the
+        // block it followed.
+        const kept = closingEditsAsCopy(later, viewBlocks() ?? []);
+        const offeredNow = await offer(copy, { content: kept.content, base: kept.base, version: later.baseContentVersion }, true);
+        noteAutoRecoverOutcome(`event=reopen result=${offeredNow ? "edits-offered" : "edits-kept"} why=${why}`);
+      }
+      if (run.cancelled) return;
+      reportAutoRecoverOutcomes();
       // Keys a tab held in a handover and closed before it typed them: after
       // the copies (the whole view's edits they were typed on come first).
       void recoverDocumentHandoverKeysRef.current();
@@ -6890,7 +7389,7 @@ export default function NoteEditor({
     if (!pageId || guestMode || previewMode) return undefined;
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!docsHoldsUnsaved() && docsSaveStatusRef.current === "saved") return;
-      noteDocsClosingSave(pageId);
+      noteDocsClosingSave(pageId, autoRecoverBaseRef.current);
       void flushAutoRecoverWrites();
       event.preventDefault();
       event.returnValue = "";
@@ -6903,6 +7402,9 @@ export default function NoteEditor({
   // blocks go as it closes (lib/page-closing-edits), measured against the
   // body and each part as stored and as on their way. The page opened next
   // waits for them. Too large to go: the local copy answers for them.
+  /** Whether no part room (nor the body) holds an update the server has not
+   * acknowledged (the closing edits' own reading); null while not a parts view. */
+  const docsPartsHoldsNothingRef = useRef<(() => boolean) | null>(null);
   const docsPartsClosingRef = useRef(documentParts.closingParts);
   docsPartsClosingRef.current = documentParts.closingParts;
   const docsLastAckRef = useRef(autosave.lastSaveAcknowledgement);
@@ -6966,6 +7468,7 @@ export default function NoteEditor({
     // (the page in two windows): one that changed nothing drops it only
     // when no other holds edits.
     const holdsNothing = () => closingRequest() === "held";
+    docsPartsHoldsNothingRef.current = holdsNothing;
     const releaseEditor = noteAutoRecoverClosingEditor(pageId, holdsNothing);
     const onPageHide = () => {
       const request = closingRequest();
@@ -6981,6 +7484,7 @@ export default function NoteEditor({
     return () => {
       window.removeEventListener("pagehide", onPageHide);
       releaseEditor();
+      if (docsPartsHoldsNothingRef.current === holdsNothing) docsPartsHoldsNothingRef.current = null;
     };
   }, [pageId, guestMode, previewMode, documentPartsPage, docsHoldsUnsaved]);
   useEffect(() => {
@@ -7323,7 +7827,9 @@ export default function NoteEditor({
     const state = documentPartsStateRef.current;
     return state.loaded + 1 >= state.count;
   }, [loadThroughPartBlock]);
-  const adoptDraftIntoParts = useCallback(async (content: unknown, base: unknown | "view", partialView = false): Promise<boolean> => {
+  loadAllDocumentPartsRef.current = loadAllDocumentParts;
+  const adoptDraftIntoParts = useCallback(async (content: unknown, base: unknown | "view", partialView = false,
+    removes: readonly string[] = []): Promise<boolean> => {
     const blocksOf = (body: unknown): unknown[] | null => {
       const blocks = body && typeof body === "object" ? (body as { content?: unknown }).content : null;
       return Array.isArray(blocks) ? blocks : null;
@@ -7344,6 +7850,9 @@ export default function NoteEditor({
     const onlyHeld = (blocks: unknown[]) => {
       if (!partialView && draft.length >= blocks.length / 2) return blocks;
       const held = new Set(draft.map(blockIdOf).filter((id): id is string => typeof id === "string"));
+      // ...and the blocks the draft says it took out (a closed tab's closing
+      // edits name them): each goes where the view holds it as the base does.
+      for (const id of removes) held.add(id);
       return blocks.filter((block) => {
         const id = blockIdOf(block);
         return typeof id === "string" && held.has(id);
@@ -7373,7 +7882,10 @@ export default function NoteEditor({
       }
       const reach = documentDraftReach(baseBlocks, draft);
       traceDocsHandover({ step: "reach", ...reach });
-      if (!reach.changed) return true;
+      if (!reach.changed) {
+        reportConflictMergeOutcome({ outcome: "unchanged", conflicts: 0, grew: false, partialView });
+        return true;
+      }
       // Asked again once: a walk the view's own next reading cut short (the
       // parts view's first hydration lands as the merge starts) is no sign the
       // block moved, and every part loaded instead took 20 s of a long book
@@ -7422,13 +7934,18 @@ export default function NoteEditor({
       base: baseBlocks.length, draft: draft.length, partsLoaded: documentPartsStateRef.current.loaded, partsCount: documentPartsStateRef.current.count,
       draftNotInView: (() => { const ids = new Set(view.map(blockIdOf)); return draft.filter((item) => !ids.has(blockIdOf(item))).length; })(),
       differ: merged.blocks.reduce<number>((count, item, index) => count + (JSON.stringify(item) === JSON.stringify(view[index]) ? 0 : 1), 0) });
-    if (!merged.changedRemote) return true;
+    const grew = merged.blocks.length > view.length;
+    if (!merged.changedRemote) {
+      reportConflictMergeOutcome({ outcome: "unchanged", conflicts: merged.conflicts, grew, partialView });
+      return true;
+    }
     // A merge holding a Word element more often than the stored document is
     // no merge of a reader's edits but blocks put in twice: refused, and the
     // view stops (refuseBlocksTwice). Asked before the editor has them, where
     // a paragraph put in twice still says which Word paragraph it is.
     if (documentPartsRefuseBlocksTwiceRef.current(merged.blocks, "handover-repeated-anchors")) {
       traceDocsHandover({ step: "merge-refused-twice" });
+      reportConflictMergeOutcome({ outcome: "refused", conflicts: merged.conflicts, grew, partialView });
       return false;
     }
     // A merge that would take most of the view out is no merge of a reader's
@@ -7436,9 +7953,15 @@ export default function NoteEditor({
     // refused, the draft kept (AutoRecover) rather than the book cut down.
     if (merged.blocks.length < view.length / 2) {
       traceDocsHandover({ step: "merge-refused-shrink", view: view.length, merged: merged.blocks.length });
+      reportConflictMergeOutcome({ outcome: "refused", conflicts: merged.conflicts, grew, partialView });
       return false;
     }
-    if (!mergePartBlocksIntoView(view, merged.blocks)) { traceDocsHandover({ step: "merge-refused" }); return false; }
+    if (!mergePartBlocksIntoView(view, merged.blocks)) {
+      traceDocsHandover({ step: "merge-refused" });
+      reportConflictMergeOutcome({ outcome: "refused", conflicts: merged.conflicts, grew, partialView });
+      return false;
+    }
+    reportConflictMergeOutcome({ outcome: "merged", conflicts: merged.conflicts, grew, partialView });
     const conflicts = merged.conflictPairs.filter((pair): pair is DocsRecoveryConflict =>
       typeof pair.kept === "string" && typeof pair.copy === "string");
     if (conflicts.length && pageId) {
@@ -7472,7 +7995,7 @@ export default function NoteEditor({
     if (editedFrom !== "view" && documentPartsCount(editedFrom) > 1) return false;
     traceDocsHandover({ step: "adopt-start", keptForParts: setAsideDraftRef.current?.content === content,
       stack: (new Error().stack ?? "").split("\n").slice(2, 6).map((line) => line.trim().slice(-90)) });
-    const job = adoptDraftIntoParts(content, editedFrom, options?.partialView === true).then((adopted) => {
+    const job = adoptDraftIntoParts(content, editedFrom, options?.partialView === true, options?.removes).then((adopted) => {
       if (adopted) partsAdoptionsRef.current.set(content, true);
       else partsAdoptionsRef.current.delete(content);
       return adopted;
@@ -7481,6 +8004,77 @@ export default function NoteEditor({
       return false;
     });
     partsAdoptionsRef.current.set(content, job);
+    return false;
+  };
+  partsCopyAsEditsRef.current = async (content, madeOn, stop) => {
+    const blocksOf = (body: unknown): unknown[] | null => {
+      const blocks = body && typeof body === "object" ? (body as { content?: unknown }).content : null;
+      return Array.isArray(blocks) ? blocks : null;
+    };
+    const copy = blocksOf(content);
+    const base = blocksOf(madeOn);
+    if (!copy || !base) { traceDocsHandover({ step: "parts-copy", said: false, why: "no-blocks" }); return null; }
+    // The parts view of this reading.
+    for (let tries = 0; tries < 40 && !stop(); tries += 1) {
+      if (editorHydratedRef.current && hydratedAsPartsRef.current && documentPartsViewIsThisReadingRef.current()) break;
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+    if (stop() || !editorHydratedRef.current || !documentPartsViewIsThisReadingRef.current()) {
+      traceDocsHandover({ step: "parts-copy", said: false, why: "view-not-ready" });
+      return null;
+    }
+    // A copy holding blocks of other parts: every part read in first (the
+    // whole page is what says each of those is as the copy has it). The walk
+    // ends before the parts' count says so (the count is published with the
+    
+    // read as "not every part"), so it is asked again, for up to 30 s. A copy
+    // of the body alone needs only the body, which the view always holds.
+    if (partsCopyNeedsWholePage(copy, base)) {
+      let whole = false;
+      for (let tries = 0; tries < 60 && !whole && !stop(); tries += 1) {
+        whole = await loadAllDocumentPartsRef.current().catch(() => false);
+        if (!whole) await new Promise((resolve) => window.setTimeout(resolve, 500));
+      }
+      if (!whole || stop()) { traceDocsHandover({ step: "parts-copy", said: false, why: "parts-unread" }); return null; }
+    }
+    const view = blocksOf(readLiveDocumentForSaveBase());
+    if (!view) { traceDocsHandover({ step: "parts-copy", said: false, why: "no-view" }); return null; }
+    // The stored body read as the editor writes it, as a parts merge reads it (draftBaseInEditorForm).
+    const edits = partsCopyEdits(copy, draftBaseInEditorForm(base, editorFormOfPartBlocks), view,
+      (left, right) => JSON.stringify(left) === JSON.stringify(right) || sameAuthoredBlock(left, right));
+    traceDocsHandover({ step: "parts-copy", said: Boolean(edits), copy: copy.length, base: base.length, view: view.length,
+      blocks: edits?.blocks.length ?? null, removed: edits?.removed.length ?? null });
+    return edits;
+  };
+  // Restore of an offered copy, on a page held as parts: there is no page
+  // room to merge it into (adoptRecoveredDocumentContent said false, and the
+  
+  // into the parts as the reopening's merges are: a copy made on the page's
+  // stored body by block against it (partsCopyEdits), any other against its
+  // own base, holding only the blocks it holds; a block changed both here and
+  // elsewhere kept twice, as Restore does on a page of one room.
+  restoreCopyIntoPartsRef.current = async (copy) => {
+    const madeOn = copy.payload.extra?.[AUTORECOVER_BASE_KEY];
+    let content: unknown = copy.payload.content;
+    let base: unknown = madeOn && typeof madeOn === "object" ? madeOn : undefined;
+    let removes: readonly string[] | undefined;
+    if (documentPartsCount(madeOn) > 1) {
+      const edits = await partsCopyAsEditsRef.current(copy.payload.content, madeOn,
+        () => importPageIdRef.current !== pageId).catch(() => null);
+      if (!edits) return false;
+      if (!edits.blocks.length && !edits.removed.length) return true;
+      const view = readLiveDocumentForSaveBase();
+      const viewBlocks = view && typeof view === "object" ? (view as { content?: unknown }).content : null;
+      const kept = closingEditsAsCopy(edits, Array.isArray(viewBlocks) ? viewBlocks : []);
+      content = kept.content;
+      base = kept.base;
+      removes = edits.removed.map((gone) => gone.id);
+    }
+    // The merge runs on its own (adoptDraftIntoParts): asked again until it says it is in, up to 20 s.
+    for (let tries = 0; tries < 40 && importPageIdRef.current === pageId; tries += 1) {
+      if (adoptKeptDocumentRef.current(content, false, base, { partialView: true, removes })) return true;
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
     return false;
   };
   // The body a whole view's unsaved edits were made on: its last save's, or
@@ -10377,6 +10971,15 @@ export default function NoteEditor({
       // request is in flight. Never publish an old receipt into the newly
       // activated page's status/content refs.
       if (importPageIdRef.current !== savePageId) return false;
+      // Asked again a moment later, from the view as it is then
+      // (documentPartsSaveLaterRef). Taken for a receipt, the answer said
+      // "Saved" half a second after the first key of a long document whose
+      // body's room was still being joined: the server had none of it, and
+      
+      if (documentPartsNotTakenRef.current.has(normalizedContent)) {
+        setTrackedLocalSaveStatus("unsaved");
+        return false;
+      }
       if (
         !saved ||
         saved.id !== savePageId ||
@@ -10977,6 +11580,14 @@ export default function NoteEditor({
     if (canonicalReady && !documentRoomEstablished(activeEditor)) {
       await waitForDocumentRoomEstablished(activeEditor, EXPLICIT_SAVE_ROOM_WAIT_MS);
       if (!isUsableEditor(activeEditor) || importPageIdRef.current !== ownerPageId) return false;
+    }
+    // Likewise a long document's body whose own room is still being joined.
+    if (documentPartsBodyAwaitedRef.current()) {
+      setTrackedLocalSaveStatus("unsaved");
+      for (const since = Date.now(); documentPartsBodyAwaitedRef.current() && Date.now() - since < EXPLICIT_SAVE_ROOM_WAIT_MS;) {
+        await new Promise((resolve) => window.setTimeout(resolve, 100));
+        if (!isUsableEditor(activeEditor) || importPageIdRef.current !== ownerPageId) return false;
+      }
     }
     const view = (activeEditor as Editor & { view?: EditorView }).view;
     if (view && isImeCompositionActive(view)) {
@@ -13729,6 +14340,7 @@ export default function NoteEditor({
             untouched original. */}
         {documentPartsPage ? (
           <DocumentPartsNotice
+            pageId={pageId}
             state={documentParts.state}
             writable={editorMayEditBase}
             onDismissRefused={documentParts.dismissRefusedText}
@@ -13812,44 +14424,51 @@ export default function NoteEditor({
           </WindowNotice>
         ) : null}
         {!previewMode && docsOfferedCopies.length > 0 ? (
-          <WindowNotice
-            passive
-            title={t("pages.recoveredCopy.title")}
-            label={t("pages.recoveredCopy.title")}
-            description={t("pages.recoveredCopy.body")}
-            scopeKey={`${pageId}:recovered-copy:${docsOfferedCopies.map((copy) => copy.slot).join(",")}`}
-            autoOpen
-            testId="document-recovered-copy-notice"
-          >
-            <ul data-testid="document-recovered-copies" className={windowNoticeStyles.list}>
-              {docsOfferedCopies.map((copy) => (
-                <li key={copy.slot} data-testid="document-recovered-copy" data-slot={copy.slot} className={windowNoticeStyles.issue}>
-                  <p>{t("pages.recoveredCopy.savedAt", { time: new Date(copy.savedAt).toLocaleString(pageInterfaceLocale()) })}</p>
-                  <button type="button" className={windowNoticeStyles.action} data-testid="document-recovered-copy-restore"
-                    disabled={autosave.readOnly}
-                    onClick={() => {
-                      const target = paginationEditorRef.current;
-                      const base = copy.payload.extra?.[AUTORECOVER_BASE_KEY];
-                      // Merged against the page it was kept from: only what it
-                      // held beyond that page comes in, a block both changed kept twice.
-                      if (!target || !adoptRecoveredDocumentContent(target, copy.payload.content, false,
-                        base && typeof base === "object" ? base : undefined)) {
-                        toast({ title: t("pages.recoveredCopy.restoreFailed"), variant: "destructive" });
-                        return;
-                      }
-                      void deleteAutoRecoverCopy(pageId, copy.slot);
-                      setDocsOfferedCopies((list) => list.filter((entry) => entry.slot !== copy.slot));
-                      void (saveSettledCurrentDocumentRef.current?.() ?? autosave.saveNow());
-                    }}>{t("pages.recoveredCopy.restore")}</button>
-                  <button type="button" className={windowNoticeStyles.action} data-testid="document-recovered-copy-delete"
-                    onClick={() => {
-                      void deleteAutoRecoverCopy(pageId, copy.slot);
-                      setDocsOfferedCopies((list) => list.filter((entry) => entry.slot !== copy.slot));
-                    }}>{t("pages.recoveredCopy.delete")}</button>
-                </li>
-              ))}
-            </ul>
-          </WindowNotice>
+          <RecoveredCopiesNotice
+            pageId={pageId ?? ""}
+            copies={docsOfferedCopies}
+            testIdPrefix="document"
+            listTestId="document-recovered-copies"
+            undoableDiscard={{ actionId: "delete", seconds: 10 }}
+            actions={[
+              { id: "restore", label: t("pages.recoveredCopy.restore"), disabled: autosave.readOnly, run: (copy) => {
+                // The copy goes once the server has stored what was restored
+                // (the page saved and nothing left unsaved), not as it is
+                // merged in: a save that then failed, or the server gone,
+                
+                const restored = () => {
+                  restoredCopiesAwaitingSaveRef.current.add(copy.slot);
+                  setDocsOfferedCopies((list) => list.filter((entry) => entry.slot !== copy.slot));
+                  void (saveSettledCurrentDocumentRef.current?.() ?? autosave.saveNow());
+                  watchRestoredCopyStored(copy.slot);
+                };
+                const failed = () => toast({ title: t("pages.recoveredCopy.restoreFailed"), variant: "destructive" });
+                // A page held as parts: into its parts (restoreCopyIntoParts).
+                // `window.__docsPartsCopyByBlockOff = true`: as before.
+                if (documentPartsPageRef.current && !partsCopyByBlockOff()) {
+                  void restoreCopyIntoPartsRef.current(copy).then((done) => (done ? restored() : failed()), failed);
+                  return;
+                }
+                const target = paginationEditorRef.current;
+                const base = copy.payload.extra?.[AUTORECOVER_BASE_KEY];
+                // Merged against the page it was kept from: only what it
+                // held beyond that page comes in, a block both changed kept twice.
+                if (!target || !adoptRecoveredDocumentContent(target, copy.payload.content, false,
+                  base && typeof base === "object" ? base : undefined)) {
+                  failed();
+                  return;
+                }
+                restored();
+              } },
+              // "Delete" said nothing of what goes: the words typed. Discarded
+              // undoably (RecoveredCopiesNotice undoableDiscard), deleted once
+              // the undo is over.
+              { id: "delete", label: t("pages.recoveredCopy.discard"), run: (copy) => {
+                void finishAutoRecoverDiscard(pageId ?? "", copy.slot);
+                setDocsOfferedCopies((list) => list.filter((entry) => entry.slot !== copy.slot));
+              } },
+            ]}
+          />
         ) : null}
         {!previewMode && docsConflicts.length > 0 ? (
           <WindowNotice

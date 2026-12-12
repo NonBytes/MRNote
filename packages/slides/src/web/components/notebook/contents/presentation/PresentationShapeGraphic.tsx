@@ -103,7 +103,7 @@ import {
 import { OFFICE_HIT_BOX_ATTRIBUTE, officeHitBandProps, officePaintIsNone } from "@mrnote/core/web/components/office-ribbon/OfficeDrawingSelection.tsx";
 import { LIGHTING_FILTER_LAYER, OfficeShapeEffectsFrame } from "@mrnote/core/web/components/office-ribbon/OfficeShapeEffectsFrame.tsx";
 import { normalizeOfficeLineSketch, officeEffectsUnderGroupCamera, officeShapeEffectsPaint, officeShapeSilhouetteAlpha, officeSketchSeed } from "@mrnote/core/web/lib/office-shape-effects-paint.ts";
-import { presentationShapeEffects } from "../../../../lib/presentation-shape-effects";
+import { presentationDrawnShapeEffects, presentationShapeEffects } from "@mrnote/core/web/lib/presentation-shape-effects.ts";
 import { smartArtBevelOutline, smartArtContourStroke, smartArtShape3dFilter } from "@mrnote/core/web/lib/office-smartart/canvas-3d.ts";
 import { legacyLineSlopeFlipsHorizontally } from "@mrnote/core/web/lib/presentation-connectors.ts";
 import {
@@ -218,7 +218,7 @@ export const PresentationShapeGraphic = memo(function PresentationShapeGraphic(p
     asRecord(props.block.source)?.nativeSketchGeometry === "baked"
       ? undefined
       : normalizeOfficeLineSketch(props.block.outlineSketch);
-  const stated = props.block.shapeEffects ?? (sketch ? presentationShapeEffects(props.block) : undefined);
+  const stated = presentationDrawnShapeEffects(props.block) ?? (sketch ? presentationShapeEffects(props.block) : undefined);
   // One 3-D per shape. A SmartArt member's bevel and solid are drawn by the
   // SmartArt renderer from `shape3d` (its rim fitted to PowerPoint's own
   // renders), and the same `sp3d` also reaches the shape's effects: drawn

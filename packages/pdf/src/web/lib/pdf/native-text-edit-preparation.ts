@@ -18,6 +18,7 @@ import type { PdfSourceTextBoxBinding } from "./source-text-box";
 import { callPdfNativeEngine, decodePdfNativeAnswer, type PdfNativeEngineSourceRef } from "./pdf-native-remote";
 import { PdfWireMismatchError } from "@mrnote/core/web/lib/engine-host/pdf-native-wire.ts";
 import { EngineUnavailableError } from "@mrnote/core/web/lib/engine-host/client.ts";
+import { browserOfflineForApi } from "@mrnote/core/web/lib/api-reachability.ts";
 import {
   PdfNativeBrowserPrepareUnavailable,
   pdfNativeBrowserPrepareEnabled,
@@ -117,7 +118,7 @@ const PREPARE_RETRY_BUDGET_MS = 150_000;
 export function pdfNativePrepareRetryDelayMs(error: unknown, attempt: number): number | null {
   if (!(error instanceof EngineUnavailableError)) return null;
   const transient = error.reason === "busy" ||
-    (error.reason === "offline" && (typeof navigator === "undefined" || navigator.onLine !== false)) ||
+    (error.reason === "offline" && !browserOfflineForApi()) ||
     (error.reason === "failed" && (error.status === undefined || [500, 502, 503, 504].includes(error.status)));
   if (!transient) return null;
   const base = Math.min(8_000, 1_000 * 2 ** Math.min(attempt, 3));

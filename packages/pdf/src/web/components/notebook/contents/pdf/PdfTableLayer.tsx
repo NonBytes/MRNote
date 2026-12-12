@@ -32,6 +32,8 @@ import {
   updatePdfTableCell,
   type PdfTable,
 } from "../../../../lib/pdf/managed-table";
+import { managedObjectPageFrame, type ManagedObjectPageFrame, type PdfPageObjectDrawing } from "../../../../lib/pdf/managed-object-page-frame";
+import { usePdfManagedObjectDrawing } from "./usePdfManagedObjectDrawing";
 
 export interface PdfTableCellAddress {
   readonly tableId: string;
@@ -53,6 +55,12 @@ export interface PdfTableLayerProps {
    * as saved. One unchanged since is left to the page (the layer keeps only
    * its hit target) until it is selected, moved or edited. */
   readonly paintedDirectives: ReadonlyMap<string, string>;
+  /** Tables taken out, not yet written, still drawn by the shown revision. */
+  readonly takenOut?: ReadonlyArray<{ readonly id: string; readonly frame: ManagedObjectPageFrame }>;
+  /** What the page's canvas holds of the objects made here (undefined: not
+   * read), and the frames it is to be drawn without (usePdfManagedObjectDrawing). */
+  readonly drawing?: PdfPageObjectDrawing;
+  readonly onOmit?: (frames: readonly ManagedObjectPageFrame[]) => void;
   readonly writable: boolean;
   readonly selection: PdfTableCellAddress | { readonly tableId: string; readonly row?: undefined } | null;
   readonly onSelectionChange: (selection: PdfTableCellAddress | { readonly tableId: string } | null) => void;
@@ -83,7 +91,7 @@ function adjacentCell(table: PdfTable, row: number, column: number, back: boolea
 }
 
 export function PdfTableLayer({
-  tables, cssWidth, cssHeight, pxPerPoint, paintedDirectives, writable, selection, onSelectionChange, onChange, onDelete, t,
+  tables, cssWidth, cssHeight, pxPerPoint, paintedDirectives, takenOut, drawing: pageDrawing, onOmit, writable, selection, onSelectionChange, onChange, onDelete, t,
   stackRanks,
 }: PdfTableLayerProps) {
   const [editing, setEditing] = useState<PdfTableCellAddress | null>(null);
@@ -244,12 +252,37 @@ export function PdfTableLayer({
       border: table.borderColor && table.borderWidth > 0
         ? `${Math.max(0.5, table.borderWidth * pxPerPoint)}px solid ${table.borderColor}` : "none",
       painted: paintedDirectives.get(table.id) === managedNativeTableDirective(table),
+      // Where the shown revision draws it (its saved frame), changed since
+      // or not: the cover hides that drawing, not the frame it has now
+      // (lib/pdf/managed-object-page-frame).
+      pageFrame: managedObjectPageFrame(paintedDirectives.get(table.id)),
     }];
   })), [cssHeight, paintedDirectives, pxPerPoint, tables]);
 
-  if (tables.length === 0) return null;
+  const drawing = usePdfManagedObjectDrawing({
+    objects: tables.map((table) => {
+      const style = tableStyles.get(table.id);
+      return {
+        id: table.id,
+        frame: style?.pageFrame ?? null,
+        leave: Boolean(style?.painted) && table.id !== selectedId && drag?.id !== table.id,
+      };
+    }),
+    takenOut,
+    drawing: pageDrawing,
+    grows: true,
+    onOmit,
+  });
+
+  if (tables.length === 0 && drawing.covers.length === 0) return null;
   return (
     <div className="pdf-viewer__table-layer" data-testid="pdf-table-layer">
+      {drawing.covers.map((frame) => (
+        // Still drawn by the page, which is to be without it.
+        <div key={`cover:${frame.x}:${frame.y}:${frame.width}:${frame.height}`} className="pdf-viewer__table-cover" aria-hidden="true"
+          data-testid="pdf-object-cover"
+          style={{ left: frame.x * cssWidth, top: frame.y * cssHeight, width: frame.width * cssWidth, height: frame.height * cssHeight }} />
+      ))}
       {tables.map((table) => {
         const style = tableStyles.get(table.id)!;
         const selected = table.id === selectedId;
@@ -261,25 +294,17 @@ export function PdfTableLayer({
         };
         // Painted by the page and left alone: only its hit target. Shown,
         // the page's copy is covered where it stands (on the page's paper).
-        const shown = !style.painted || selected || offset !== null;
+        const shown = !drawing.isDrawn(table.id);
         return (
           <div key={table.id} className="pdf-viewer__table-slot"
             data-stack-rank={stackRanks?.get(`table:${table.id}`)}
             style={pdfAnnotationSlotStyle(stackRanks?.get(`table:${table.id}`))}>
-            {style.painted && shown ? (
-              <div
-                key="cover"
-                className="pdf-viewer__table-cover"
-                aria-hidden="true"
-                style={{ left: table.x * cssWidth, top: table.y * cssHeight, width: table.width * cssWidth, height: table.height * cssHeight }}
-              />
-            ) : null}
           <div
             key="table"
             className={`pdf-viewer__table${selected ? " pdf-viewer__table--selected" : ""}${shown ? "" : " pdf-viewer__table--painted"}`}
             data-testid="pdf-table"
             data-table-id={table.id}
-            style={{ ...frame, ...(style.painted && shown ? { background: "#FFFFFF" } : {}) }}
+            style={frame}
             onPointerDown={(event) => {
               event.stopPropagation();
               if (!selected) onSelectionChange({ tableId: table.id });

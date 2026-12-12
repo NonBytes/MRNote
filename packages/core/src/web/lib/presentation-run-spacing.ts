@@ -19,7 +19,7 @@
 import type {
   PresentationBlock,
   PresentationTextBlock,
-} from "@mrnote/core/web/components/console/editor/native-document/documentCommands.ts";
+} from "../components/console/editor/native-document/documentCommands";
 import {
   formatTextBlockRunSelection,
   normalizeParagraphsWithRuns,
@@ -27,8 +27,8 @@ import {
   presentationEditableText,
   selectedTextRange,
   type LiveTextSelection,
-} from "@mrnote/core/web/lib/presentation-text-buttons.ts";
-import { normalizeRuns, runsFromText, type RunStyle, type TextRun } from "@mrnote/core/web/lib/presentation-point-runs.ts";
+} from "./presentation-text-buttons";
+import { normalizeRuns, runsFromText, type RunStyle, type TextRun } from "./presentation-point-runs";
 
 const own = (block: PresentationTextBlock): number => {
   const value = (block.style as { letterSpacing?: unknown } | undefined)?.letterSpacing;
@@ -154,16 +154,19 @@ export function presentationBlockWithLetterSpacingIn(
     return JSON.stringify(whole) === JSON.stringify(textBlock) ? null : (whole as PresentationBlock);
   }
   // The box's own onto every run without one, so the rest keeps it.
-  const boxPoints = own(textBlock);
-  const spread = withBoxSpacing(
-    withEveryRun(textBlock, (run) =>
-      typeof run.style?.letterSpacing === "number" || boxPoints === 0 ? run : withRunSpacing(run, boxPoints),
-    ),
-    0,
-  );
-  const formatted = formatTextBlockRunSelection(spread, block.id, selection, { letterSpacing: points });
+  const formatted = formatTextBlockRunSelection(presentationBlockWithSpacingOnRuns(textBlock), block.id, selection, { letterSpacing: points });
   if (!formatted) return null;
   return presentationBlockWithCanonicalSpacing(formatted) as PresentationBlock;
+}
+
+/** The box's own Character Spacing on every run stating none, and off the box: each word draws as it did. */
+export function presentationBlockWithSpacingOnRuns(block: PresentationTextBlock): PresentationTextBlock {
+  const points = own(block);
+  if (points === 0) return block;
+  return withBoxSpacing(
+    withEveryRun(block, (run) => (typeof run.style?.letterSpacing === "number" ? run : withRunSpacing(run, points))),
+    0,
+  );
 }
 
 /** A spacing every character wears is the box's; otherwise the runs keep theirs. */

@@ -2551,6 +2551,27 @@ function isTriggeredStep(step: TimelineStep): boolean {
   );
 }
 
+
+
+
+
+
+
+
+
+
+
+export function presentationMainSequenceAppendIndex(sequence: readonly TimelineStep[]): number {
+  const first = sequence.findIndex(isTriggeredStep);
+  return first < 0 ? sequence.length : first;
+}
+
+/** ``sequence`` with ``step`` added where Add Animation adds it (`presentationMainSequenceAppendIndex`). */
+export function withPresentationMainSequenceStep<T extends TimelineStep>(sequence: readonly T[], step: T): T[] {
+  const at = isTriggeredStep(step) ? sequence.length : presentationMainSequenceAppendIndex(sequence);
+  return [...sequence.slice(0, at), step, ...sequence.slice(at)];
+}
+
 /**
  * One interactive TRIGGER GROUP: the run of steps that fire together when the
  * audience clicks the block named by `triggerBlockId` in present mode. The group
@@ -3700,6 +3721,30 @@ export function editTimelineStepTiming(
         }
       : copyTimelineStep(step),
   );
+}
+
+
+
+
+
+
+
+
+
+export function sequenceAfterUngroup<T extends TimelineStep>(
+  sequence: readonly T[],
+  before: readonly { readonly id: string; readonly groupId?: unknown }[],
+  after: readonly { readonly id: string; readonly groupId?: unknown }[],
+): readonly T[] {
+  if (!sequence.some((step) => step.targetGroup === true)) return sequence;
+  const groups = (blocks: readonly { readonly id: string; readonly groupId?: unknown }[]) =>
+    new Map(blocks.map((block) => [block.id, block.groupId ?? null]));
+  const was = groups(before);
+  const now = groups(after);
+  const kept = sequence.filter(
+    (step) => step.targetGroup !== true || !was.get(step.blockId) || was.get(step.blockId) === now.get(step.blockId),
+  );
+  return kept.length === sequence.length ? sequence : kept;
 }
 
 /**

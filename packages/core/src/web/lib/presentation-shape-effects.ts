@@ -15,21 +15,21 @@ import type {
   PresentationBlock,
   PresentationShapeBlock,
   PresentationTextBlock,
-} from "@mrnote/core/web/components/console/editor/native-document/documentCommands.ts";
+} from "../components/console/editor/native-document/documentCommands";
 import {
   normalizeOfficePictureEffects,
   withOfficePictureEffect,
   type OfficePictureEffectKind,
   type OfficePictureEffects,
   type OfficePictureEffectValues,
-} from "@mrnote/core/web/lib/office-picture-effects.ts";
+} from "./office-picture-effects";
 import {
   OFFICE_SWITCH_SHADOW,
   officeEffectsOfLegacyPreset,
   officeShadowFromShapeShadow,
-} from "@mrnote/core/web/lib/office-shape-legacy-effects.ts";
-import { presentationTextFrameHasShapeAuthority, shapeBlockWithPatch } from "@mrnote/core/web/lib/presentation-shape-buttons.ts";
-import { presentationBlockWithMaterializedPlaceholder } from "@mrnote/core/web/lib/presentation-shape-style-adapter.ts";
+} from "./office-shape-legacy-effects";
+import { presentationTextFrameHasShapeAuthority, shapeBlockWithPatch } from "./presentation-shape-buttons";
+import { presentationBlockWithMaterializedPlaceholder } from "./presentation-shape-style-adapter";
 
 /**
  * The shape's effects as Office states them. `accent1` is the deck's Accent 1
@@ -47,6 +47,29 @@ export function presentationShapeEffects(
   if (block.shapeShadow) legacy.shadow = officeShadowFromShapeShadow(block.shapeShadow);
   else if (block.shadow === true) legacy.shadow = OFFICE_SWITCH_SHADOW;
   return normalizeOfficePictureEffects(legacy) ?? undefined;
+}
+
+/** The 3-D the two one-name presets that are 3-D put in the file (`office_shape_effects._SP_3D_XML`), as it is read back. */
+const ONE_NAME_PRESET_3D: Readonly<Record<string, OfficePictureEffects>> = {
+  bevel: { bevel: { preset: "circle", width: 63_500, height: 63_500 } },
+  threeD: { format3d: { depth: { height: 50_800 }, contour: { width: 12_700 } } },
+};
+
+
+
+
+
+
+
+
+export function presentationDrawnShapeEffects(
+  block: Pick<PresentationShapeBlock, "shapeEffects" | "shadow" | "shapeShadow" | "effect">,
+): OfficePictureEffects | undefined {
+  if (block.shapeEffects) return block.shapeEffects;
+  const solid = typeof block.effect === "string" ? ONE_NAME_PRESET_3D[block.effect] : undefined;
+  if (!solid) return undefined;
+  const { shadow } = presentationShapeEffects({ shadow: block.shadow, shapeShadow: block.shapeShadow }) ?? {};
+  return { ...solid, ...(shadow ? { shadow } : {}) };
 }
 
 /**

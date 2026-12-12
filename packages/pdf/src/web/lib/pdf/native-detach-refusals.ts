@@ -51,6 +51,32 @@ export function pdfNativeDetachFinishesAgain(
   return !again && !input.unsupported;
 }
 
+/** How long before a finish began a conversion of its line to a box is
+ * still that finish's: 转换为公式 pressed as the line is left starts both in
+ * the same moment, either first. */
+export const PDF_NATIVE_LINE_BECAME_BOX_LEAD_MS = 2_000;
+
+
+
+
+
+
+
+
+
+
+
+
+export function pdfNativeLineBecameBoxDuringFinish(
+  becameBox: Readonly<{ pageNumber: number; words: string; at: number }> | null,
+  input: Readonly<{ pageNumber: number; wordsBefore: string; lineOriginal: string; begunAt: number; now: number }>,
+): boolean {
+  if (!becameBox || becameBox.pageNumber !== input.pageNumber) return false;
+  if (input.now - becameBox.at >= PDF_NATIVE_DETACH_REFUSAL_MEMORY_MS) return false;
+  if (becameBox.at < input.begunAt - PDF_NATIVE_LINE_BECAME_BOX_LEAD_MS) return false;
+  return becameBox.words === input.wordsBefore || becameBox.words === input.lineOriginal;
+}
+
 
 
 

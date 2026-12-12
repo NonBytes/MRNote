@@ -49,15 +49,34 @@ function validContentVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+/** `window.__docsEditVerifyUnsetKeysOff = true`: an unset key is compared
+ * as written again, as before bl67. */
+function unsetKeysCompared(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as unknown as { __docsEditVerifyUnsetKeysOff?: unknown })
+      .__docsEditVerifyUnsetKeysOff === true
+  );
+}
+
+/**
+ * The JSON a page is stored as, keys sorted: a key left unset is not written,
+ * an array's unset item is null. The editor's own document states unset
+ * attributes (documentDates since 8f8d99898ed, reviewAllResolved since
+ * 0b2ac258421) that the read-back page cannot hold, and every AI edit's
+ * read-back was taken for a different structure (bl67).
+ */
 function canonicalJson(value: unknown): string {
+  const asStored = !unsetKeysCompared();
   if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
+    return asStored ? JSON.stringify(value) ?? "null" : JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+    return `[${value.map((item) => canonicalJson(asStored && item === undefined ? null : item)).join(",")}]`;
   }
   const record = value as Record<string, unknown>;
   return `{${Object.keys(record)
+    .filter((key) => !asStored || record[key] !== undefined)
     .sort()
     .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
     .join(",")}}`;

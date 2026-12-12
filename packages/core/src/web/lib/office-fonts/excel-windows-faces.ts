@@ -63,13 +63,29 @@ export function excelFontRecordOf(value: unknown): ExcelFontRecordClass | undefi
 type Table = Record<string, Record<string, ExcelWindowsFaces>>;
 const DRAWN: ReadonlyMap<string, string> = new Map(Object.entries((data as { drawn: Record<string, string> }).drawn));
 const LACKING: ReadonlySet<string> = new Set((data as { lacking: string[] }).lacking);
+/** A face name with a qualifier in brackets after it -- Excel for Mac's theme
+ * font names in its UI's language ("Calibri (Corpo)", "Calibri (Cuerpo)",
+ * "Calibri Light (Títulos)") -- names no face Windows has: drawn by the
+ * record's class, Arial for one that states none (R564-X97's own truth; the
+ * API's _QUALIFIED_NAME). */
+const QUALIFIED_NAME = /^[^()]*[^() ] \([^()]+\)(_x0000_)?$/;
+/** The switch back (`window.__xlsxFallbackFaceWrapRoomOff = true`, look-win
+ * 277; the API's MRAI_XLSX_FALLBACK_FACE_WRAP_ROOM_OFF): a qualified name is
+ * drawn as its own name again, and a face the hinted table lacks wraps in the
+ * padded column (reading 1416's web half), both halves at once. */
+export function xlsxFallbackFaceWrapRoomOff(): boolean {
+  return (globalThis as { __xlsxFallbackFaceWrapRoomOff?: unknown }).__xlsxFallbackFaceWrapRoomOff === true;
+}
+function qualifiedName(key: string): boolean {
+  return QUALIFIED_NAME.test(key) && !xlsxFallbackFaceWrapRoomOff();
+}
 /** Whether Windows lacks the face `key` (lower case) names: one the probe
  * found missing, or a name carrying a double quote, which no face's name does
  * (a Google Sheets export writes `"Times New Roman"` with its quotes, and
  * Windows Excel prints it in Arial, the face of a record that states no
  * class: xlsx-rounds R502-X73, look-win 132; the API's _is_lacking). */
 function lackingFace(key: string): boolean {
-  return LACKING.has(key) || key.includes('"');
+  return LACKING.has(key) || key.includes('"') || qualifiedName(key);
 }
 const RECORDLESS: ReadonlyMap<string, string> = new Map(Object.entries((data as { recordless?: Record<string, string> }).recordless ?? {}));
 const IMPLIED_FAMILY: ReadonlyMap<string, number> = new Map(
@@ -114,6 +130,12 @@ export function excelWindowsDrawnFaces(
     return excelWindowsSubstitute(implied == null ? record : { ...record, family: implied });
   }
   const drawn = DRAWN.get(key);
+  // A qualified name the probe did not reach, its record not carried: GDI's
+  // pick for a record stating no class.
+  if (!drawn && qualifiedName(key)) {
+    const implied = IMPLIED_FAMILY.get(key);
+    return excelWindowsSubstitute(implied == null ? {} : { family: implied });
+  }
   if (!drawn) return undefined;
   // Else the face its records in real files land on (明朝: MS PMincho), or
   // the face Windows aliases the name to (Helvetica, Times), with its links.

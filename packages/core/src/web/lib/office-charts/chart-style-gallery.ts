@@ -24,12 +24,14 @@
  * one; which style a chart wears is read back by applying each and comparing.
  */
 import {
+  CHART_LABEL_STATEMENT_KEYS,
   chartDataLabelPositions,
   chartSupportsDataLabels,
   chartTakesAreaStyles,
   chartTakesSeriesStyles,
   type ChartBlockAttrsV2,
   type ChartBlockFormat,
+  type ChartDataLabelOverride,
   type ChartDataLabelPosition,
 } from "../../components/console/editor/extensions/chartBlockShared";
 import type {
@@ -513,6 +515,37 @@ export const CHART_STYLE_OWNED_FORMAT_KEYS = [
   "seriesLineStyle",
 ] as const satisfies readonly (keyof ChartBlockFormat)[];
 
+/** What a Chart Style restates of one series' labels (`dataLabelOverrides`). */
+const STYLE_OWNED_SERIES_LABEL_KEYS: ReadonlySet<string> = new Set([
+  ...CHART_LABEL_STATEMENT_KEYS.filter((key) => key !== "dataLabelNumberFormat"),
+  "dataLabelPositionAutomatic",
+  "font",
+  "wrap",
+  "rotation",
+  "box",
+  "textAlign",
+]);
+
+
+
+
+
+
+
+
+export function chartLabelOverridesUnderAStyle(
+  overrides: ChartBlockFormat["dataLabelOverrides"],
+): ChartBlockFormat["dataLabelOverrides"] {
+  const kept = (overrides ?? []).flatMap((entry) => {
+    if (entry.pointIndex !== undefined) return [entry];
+    const rest = Object.fromEntries(
+      Object.entries(entry).filter(([key]) => !STYLE_OWNED_SERIES_LABEL_KEYS.has(key)),
+    ) as unknown as ChartDataLabelOverride;
+    return Object.keys(rest).some((key) => key !== "seriesIndex") ? [rest] : [];
+  });
+  return kept.length ? kept : undefined;
+}
+
 /** Whether an axis lies along the bottom or top (its gridlines run up and down). */
 function horizontal(axis: AxisRecipe): boolean {
   return axis.axPos === "b" || axis.axPos === "t";
@@ -534,6 +567,9 @@ export function chartStyleFormat(
   if (!recipe) return null;
   const format: Record<string, unknown> = { ...(attrs.format ?? {}) };
   for (const key of CHART_STYLE_OWNED_FORMAT_KEYS) delete format[key];
+  const labels = chartLabelOverridesUnderAStyle(attrs.format?.dataLabelOverrides);
+  if (labels) format.dataLabelOverrides = labels;
+  else delete format.dataLabelOverrides;
   const first = colours.own(0);
   const elements = chartTakesAreaStyles(attrs.chartType);
   if (elements) {

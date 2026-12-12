@@ -514,6 +514,59 @@ export function cellShiftOutcome<S extends CellShiftButtonSheet>(
   };
 }
 
+/** What Tab in a table's last cell does to the cells under the table. */
+export type TableTabRowShiftOutcome<S> =
+  /** The cells under the table went down a row; the table grows on `sheet`. */
+  | { readonly kind: "shifted"; readonly sheet: S; readonly followOthers: FollowOtherSheets<S> | undefined }
+  /** Another table would move in part: Excel says so and adds no row. */
+  | SheetCommandRefused
+  /** The shift cannot be made for another reason: the caller grows the table
+   *  over the next row as it did before. */
+  | { readonly kind: "unshifted" };
+
+/**
+ * Tab in the last cell of a table's last row adds a table row the way Excel
+ * inserts one: within the table's columns, the cells under the table go down
+ * a row, the same transaction as Insert Cells > Shift cells down on the row
+ * under the table (Windows Excel 16.0.20527, ListRows.Add as the COM
+ * equivalent of that Tab, xlsx-rounds night258 bl091, table B2:D6; Microsoft
+ * Support, "Resize a table by adding or removing rows and columns", lists the
+ * ways a row is added and is silent on the cells under the table). The row under the table moves even when it is blank (C8 ->
+ * C9), the columns beside the table stay (A7, E7), formulas reading the moved
+ * cells follow (=C7 -> =C8, =SUM(C7:C9) -> =SUM(C8:C10)), a table of the same
+ * columns under it moves whole (B8:D9 -> B9:D10), and a wider one (B8:E9)
+ * refuses the row: "This won't work because it would move cells in a table on
+ * your worksheet." A merged cell under the table that reaches past the
+ * table's columns (C8:F8) is split and its value goes down (C9); one within
+ * them (B7:C7) moves whole. `globalThis.__sheetTableTabShiftsCellsOff = true`
+ * leaves the cells under the table where they are, as before.
+ */
+export function tableTabRowShiftOutcome<S extends CellShiftButtonSheet>(
+  sheet: S,
+  workbook: ReadonlyArray<CellShiftButtonSheet>,
+  table: SheetCommandRect,
+  limits: { maxRows: number; maxCols: number } = { maxRows: MAX_GRID_ROWS, maxCols: MAX_GRID_COLUMNS },
+): TableTabRowShiftOutcome<S> {
+  if ((globalThis as { __sheetTableTabShiftsCellsOff?: unknown }).__sheetTableTabShiftsCellsOff === true) {
+    return { kind: "unshifted" };
+  }
+  const row = table.r2 + 1;
+  if (row >= limits.maxRows) return { kind: "unshifted" };
+  const target = { r1: row, c1: table.c1, r2: row, c2: table.c2 };
+  // The merged cells under the table that reach past its columns split.
+  const merges = sheet.merges;
+  const kept = merges?.filter((merge) => {
+    const last = merge.col + Math.max(1, merge.colSpan) - 1;
+    const bottom = merge.row + Math.max(1, merge.rowSpan) - 1;
+    const under = bottom >= row && merge.col <= table.c2 && last >= table.c1;
+    return !(under && (merge.col < table.c1 || last > table.c2));
+  });
+  const base = merges && kept && kept.length !== merges.length ? ({ ...sheet, merges: kept } as S) : sheet;
+  const shifted = cellShiftOutcome(base, workbook, target, "down", limits);
+  if (shifted.kind === "done") return { kind: "shifted", sheet: shifted.sheet, followOthers: shifted.followOthers };
+  return shifted.reasonKey === "spreadsheet.cellShiftRefusedTable" ? shifted : { kind: "unshifted" };
+}
+
 // ── Clear Contents ──────────────────────────────────────────────────────
 
 /** The PivotTable reports on the sheet, as the entry point can see them. */

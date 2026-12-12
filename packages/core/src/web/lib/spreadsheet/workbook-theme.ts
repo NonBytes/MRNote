@@ -433,10 +433,13 @@ export function nativeGridLatinLocale(locale: string): boolean {
  * theme slot's Latin face (lookwin p143x09: Arial, Calibri or Times New Roman
  * records stating 177 or 178 under an Aptos Narrow, Calibri or Times New Roman
  * theme, its Hebr/Arab faces Times New Roman or Courier New, all print in
- * Arial: default columns 72 px, rows 114 dots; R503-X09). The API's
- * OFFICE_THEME_SCRIPT_FACES.
+ * Arial: default columns 72 px, rows 114 dots; R503-X09). A Thai record
+ * (222) prints in Leelawadee UI, GDI's face for the charset, whatever its
+ * name, the slot's Latin face (Aptos Narrow, Calibri) and the theme's Thai
+ * face (Tahoma, Courier New): lookwin lw265 x40 A/D/F, R567-X40; reading
+ * xlsxThemeFontScriptCharsetThai. The API's OFFICE_THEME_SCRIPT_FACES.
  */
-export const OFFICE_THEME_SCRIPT_FACES: Readonly<Record<number, string>> = { 177: "Arial", 178: "Arial" };
+export const OFFICE_THEME_SCRIPT_FACES: Readonly<Record<number, string>> = { 177: "Arial", 178: "Arial", 222: "Leelawadee UI" };
 
 
 

@@ -289,7 +289,7 @@ export function applyPdfNativeTextQueuedDraft(input: HTMLTextAreaElement, carry:
 export function deliverPdfNativeTextQueuedDraft(
   carry: PdfNativeTextQueuedDraft,
   onApplied: (applied: boolean, late: boolean) => void,
-  root: Pick<Document, "activeElement"> = document,
+  root: Pick<Document, "activeElement"> & Partial<Pick<Document, "querySelectorAll">> = document,
   skip: Element | null = null,
   onLate?: () => void,
 ): () => void {
@@ -307,6 +307,26 @@ export function deliverPdfNativeTextQueuedDraft(
   };
   const onPage = (input: HTMLTextAreaElement) => carry.pageNumber === undefined ||
     input.closest("[data-page-number]")?.getAttribute("data-page-number") === String(carry.pageNumber);
+  
+
+  const beingPutAway = (input: Element) => input.closest('[data-pdf-native-text-finishing="true"]') !== null;
+  
+
+
+
+
+  const focusReopened = (): HTMLTextAreaElement | null => {
+    if (late || !carry.finish || !root.querySelectorAll) return null;
+    const active = root.activeElement;
+    if (active instanceof HTMLElement && (active.isContentEditable || active.matches("input, textarea, select"))) return null;
+    for (const input of root.querySelectorAll<HTMLTextAreaElement>(`textarea[${INLINE_INPUT}="true"]`)) {
+      if (input === skip || input.readOnly || !onPage(input) || beingPutAway(input)) continue;
+      if (!(carry.typedAhead ? carry.typedAhead.line(input.value) : input.value === carry.originalText)) continue;
+      input.focus({ preventScroll: true });
+      return root.activeElement === input ? input : null;
+    }
+    return null;
+  };
   const attempt = () => {
     frame = 0;
     timer = 0;
@@ -317,11 +337,11 @@ export function deliverPdfNativeTextQueuedDraft(
       try { onLate?.(); } catch { /* the notice is best effort; the draft stays */ }
     }
     if (now >= keepUntil) { stop(); onApplied(false, true); return; }
-    const active = root.activeElement;
+    const active = focusReopened() ?? root.activeElement;
     // Only the reopened box takes the carry: the queued box being retired
     // (or any other box) still holds another value and is waited past.
     if (active instanceof HTMLTextAreaElement && active.isConnected && active !== skip &&
-      active.getAttribute(INLINE_INPUT) === "true" && !active.readOnly &&
+      active.getAttribute(INLINE_INPUT) === "true" && !active.readOnly && !beingPutAway(active) &&
       (!late || onPage(active)) &&
       applyPdfNativeTextQueuedDraft(active, carry)) {
       stop();

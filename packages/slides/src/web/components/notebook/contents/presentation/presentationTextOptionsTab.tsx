@@ -7,7 +7,7 @@ import { PRESENTATION_TEXT_BODY_EFFECTS } from "@mrnote/core/web/lib/presentatio
 import { CSS_PX_PER_POINT } from "@mrnote/core/web/lib/presentation/text-units.ts";
 import { officeTextEffectsPaneSections } from "@mrnote/core/web/components/office-ribbon/officeEffectsPaneSections.tsx";
 import { officeTextPaintOfficeEffects, withOfficeTextEffect } from "@mrnote/core/web/lib/office-text-effects.ts";
-import { presentationTextFrameWithKeepTextFlat } from "../../../../lib/presentation-shape-effects";
+import { presentationTextFrameWithKeepTextFlat } from "@mrnote/core/web/lib/presentation-shape-effects.ts";
 import { presentationEffectsPaneLabels } from "@mrnote/core/web/components/notebook/contents/presentation/presentationEffectsLabels.ts";
 import type {
   OfficeShapeFormatPaneField,

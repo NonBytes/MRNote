@@ -74,12 +74,12 @@ let extraLoad: Promise<void> | null = null;
 let extraEpoch = 0;
 const extraListeners = new Set<() => void>();
 
-/** Moves once the extra table has landed: a key part for anything built on hinted wraps. */
+/** Moves once the extra table, or a face's own chunk, has landed: a key part for anything built on hinted wraps. */
 export function officeWrapExtraEpoch(): number {
   return extraEpoch;
 }
 
-/** Calls `listener` when the extra table lands; returns the unsubscribe. */
+/** Calls `listener` when the extra table or a face's own chunk lands; returns the unsubscribe. */
 export function onOfficeWrapExtraLoaded(listener: () => void): () => void {
   extraListeners.add(listener);
   return () => { extraListeners.delete(listener); };
@@ -87,13 +87,89 @@ export function onOfficeWrapExtraLoaded(listener: () => void): () => void {
 
 /** Fetches the extra table once (a failed fetch leaves those characters to the caller's measure). */
 export function loadOfficeWrapExtra(): Promise<void> {
-  extraLoad ??= import("./office-wrap-advances-extra.json").then((module) => {
-    const data = ((module as { default?: unknown }).default ?? module) as ExtraWrapAdvanceTable;
-    extraTable = { index: new Map([...data.chars].map((ch, index) => [ch, index])), faces: data.faces };
-    extraEpoch += 1;
-    for (const listener of [...extraListeners]) listener();
-  }, () => undefined);
+  if (!extraLoad) {
+    tablesPending += 1;
+    extraLoad = import("./office-wrap-advances-extra.json").then((module) => {
+      const data = ((module as { default?: unknown }).default ?? module) as ExtraWrapAdvanceTable;
+      extraTable = { index: new Map([...data.chars].map((ch, index) => [ch, index])), faces: data.faces };
+      tablesPending -= 1;
+      extraEpoch += 1;
+      for (const listener of [...extraListeners]) listener();
+    }, () => { tablesPending -= 1; });
+  }
   return extraLoad;
+}
+
+/**
+ * The faces whose advances are chunks of their own (office-wrap-faces/*.json:
+ * the main table's alphabet and chars, one face's styles a file), fetched the
+ * first time a cell names the face: a face few workbooks use is some 28 KB the
+ * others need not carry. Until its chunk lands the face is one the table lacks
+ * (the caller's own measure, reading 1416's wrap), and the sheet is measured
+ * again when it has (officeWrapExtraEpoch moves for these chunks too). A print
+ * waits for it: officeWrapTablesPending. The API's office_wrap_advances.json
+ * holds these faces in its one table, the same strings (mkchunk, lookwin lw281).
+ */
+const DEMAND_FACES: ReadonlyMap<string, () => Promise<unknown>> = new Map<string, () => Promise<unknown>>([
+  ["source sans pro", () => import("./office-wrap-faces/source-sans-pro.json")],
+  ["arial narrow", () => import("./office-wrap-faces/arial-narrow.json")],
+  ["tw cen mt", () => import("./office-wrap-faces/tw-cen-mt.json")],
+  ["roboto", () => import("./office-wrap-faces/roboto.json")],
+  ["trebuchet ms", () => import("./office-wrap-faces/trebuchet-ms.json")],
+  ["calibri light", () => import("./office-wrap-faces/calibri-light.json")],
+  ["pt sans narrow", () => import("./office-wrap-faces/pt-sans-narrow.json")],
+  ["palatino linotype", () => import("./office-wrap-faces/palatino-linotype.json")],
+  ["microsoft sans serif", () => import("./office-wrap-faces/microsoft-sans-serif.json")],
+  ["segoe ui", () => import("./office-wrap-faces/segoe-ui.json")],
+  ["lato", () => import("./office-wrap-faces/lato.json")],
+  ["lora", () => import("./office-wrap-faces/lora.json")],
+  ["aptos display", () => import("./office-wrap-faces/aptos-display.json")],
+  ["arial nova", () => import("./office-wrap-faces/arial-nova.json")],
+]);
+/** A face's styles once its chunk has landed; null where the fetch failed. */
+const demandFaces = new Map<string, FaceTable[string] | null>();
+const demandLoads = new Map<string, Promise<void>>();
+let tablesPending = 0;
+
+/** Whether a wrap table asked for (the extra characters, a face's own chunk)
+ * is still on its way: what is measured now is measured again when it lands,
+ * so a print waits (SpreadsheetPrintRender) and auto-fitted rows stay busy. */
+export function officeWrapTablesPending(): boolean {
+  return tablesPending > 0;
+}
+
+/** Fetches a face's own chunk once, by the name a cell gives or the table's
+ * key (a failed fetch leaves the face to the caller's measure). Resolves at
+ * once for a face that has no chunk. */
+export function loadOfficeWrapFace(family: string): Promise<void> {
+  const key = faceKey(family);
+  const fetchFace = DEMAND_FACES.get(key);
+  if (!fetchFace) return Promise.resolve();
+  let load = demandLoads.get(key);
+  if (!load) {
+    tablesPending += 1;
+    const landed = (styles: FaceTable[string] | null) => {
+      demandFaces.set(key, styles);
+      tablesPending -= 1;
+      // Failed too: what waited on the chunk is measured as it stands.
+      extraEpoch += 1;
+      for (const listener of [...extraListeners]) listener();
+    };
+    load = fetchFace().then((module) => {
+      const data = ((module as { default?: unknown }).default ?? module) as { readonly faces?: FaceTable };
+      landed(data.faces?.[key] ?? null);
+    }, () => landed(null));
+    demandLoads.set(key, load);
+  }
+  return load;
+}
+
+/** A chunked face's styles, or undefined while its chunk is on its way (asking fetches it). */
+function demandFaceStyles(key: string): FaceTable[string] | undefined {
+  if (!DEMAND_FACES.has(key)) return undefined;
+  const landed = demandFaces.get(key);
+  if (landed === undefined) void loadOfficeWrapFace(key);
+  return landed ?? undefined;
 }
 
 function isIdeograph(ch: string): boolean {
@@ -258,11 +334,35 @@ function zeroAdvance(ch: string): boolean {
   return ch === "\t" || ch === "\u200b" || (ch >= "\u0300" && ch <= "\u036f");
 }
 
+/**
+ * The faces whose advances GDI itself gave on the Windows truth machine, not
+ * FreeType over an Office copy: Source Sans Pro, an Office cloud font (the
+ * API's _GDI_MEASURED_FACES, reading 1418; look-win 280). GDI sets it at its
+ * design advances rounded a glyph at a time at the whole-pixel em, and Windows
+ * Excel wraps a cell of it at those in the same room as any face (lookwin
+ * lw280/p1: 179 of 179 rows; 128 at the unrounded advances).
+ */
+// Every face that is a chunk of its own is one of them (the API's readings 1418 and 1420).
+const GDI_MEASURED_FACES: ReadonlySet<string> = new Set(DEMAND_FACES.keys());
+/** The switch back (`window.__xlsxFallbackFaceWholePixelOff = true`; the API's
+ * MRAI_XLSX_FALLBACK_FACE_WHOLE_PIXEL_OFF): a GDI-measured face is one the
+ * table lacks again, wrapped at its own unrounded widths (reading 1416). */
+export function xlsxFallbackFaceWholePixelOff(): boolean {
+  return (globalThis as { __xlsxFallbackFaceWholePixelOff?: unknown }).__xlsxFallbackFaceWholePixelOff === true;
+}
+
+/** The switch back (`window.__xlsxWrapHyphenHangOff = true`; the API's
+ * MRAI_XLSX_WRAP_HYPHEN_HANG_OFF, reading 1421 xlsxWrapLineEndHyphenHangs):
+ * the hyphen a line ends with takes its advance of the room again. */
+export function xlsxWrapHyphenHangOff(): boolean {
+  return (globalThis as { __xlsxWrapHyphenHangOff?: unknown }).__xlsxWrapHyphenHangOff === true;
+}
+
 export function advancesOf(face: OfficeHintedWrapFace): ((ch: string) => number | undefined) | undefined {
   // The face Windows Excel draws the name in (one it lacks, Helvetica Neue,
   // wraps in Arial's widths; lookwin faces probe), then the table's own name.
   const key = faceKey(excelWindowsFaceKey(face.family, face.record));
-  const styles = table.faces[key];
+  const styles = GDI_MEASURED_FACES.has(key) && xlsxFallbackFaceWholePixelOff() ? undefined : table.faces[key] ?? demandFaceStyles(key);
   if (!Number.isFinite(face.sizePt) || face.sizePt <= 0) return undefined;
   const fixedPitch = FIXED_PITCH_UNITS[key];
   if (!styles && fixedPitch !== undefined) {
@@ -363,6 +463,13 @@ function tokens(paragraph: string): string[] {
   return paragraph.match(/[^ -]*-|[^ ]+| /g) ?? [];
 }
 
+/** Whether the hinted table holds `face` (as Windows Excel draws it) at its size and style: a face it lacks
+ * (Source Sans Pro, Lora) wraps at its own widths in Excel's room (officeHintedWrapRoom; the API's
+ * office_hinted_wrap_knows_face, reading 1416). */
+export function officeHintedWrapKnowsFace(face: OfficeHintedWrapFace): boolean {
+  return advancesOf(face) !== undefined;
+}
+
 /**
  * The lines Windows Excel's screen wraps `text` into in a column `columnPx`
  * wide, or undefined when the table cannot say (the caller measures as it
@@ -386,7 +493,8 @@ export function officeHintedWrapLines(text: string, face: OfficeHintedWrapFace, 
   const gap = face.italic === true ? officeItalicWrapLess(emPxOf(face.sizePt)) : 0;
   const last = [...text].length - 1;
   return wrapWith(text, (at, ch) => plus(advance(ch), at === last ? gap : 0), columnPx, emPxOf(face.sizePt), options,
-    officeDigitPx(face), gap ? (at) => (at === last ? 0 : gap) : undefined);
+    officeDigitPx(face), gap ? (at) => (at === last ? 0 : gap) : undefined,
+    xlsxWrapHyphenHangOff() ? undefined : () => advance("-") ?? 0);
 }
 
 function plus(value: number | undefined, more: number): number | undefined {
@@ -481,7 +589,10 @@ export function officeHintedWrapRunLines(runs: readonly OfficeHintedWrapRun[], c
   }
   if (!owners.length) return undefined;
   return wrapWith(text, (at, ch) => plus(owners[at]?.(ch), runLast[at] === at ? gaps[at] ?? 0 : 0), columnPx, emPx ?? 15,
-    options, digitPx, gaps.some((gap) => gap > 0) ? (at) => (runLast[at] === at ? 0 : gaps[at] ?? 0) : undefined);
+    options, digitPx, gaps.some((gap) => gap > 0) ? (at) => (runLast[at] === at ? 0 : gaps[at] ?? 0) : undefined,
+    // Not a cell of complex-script text: its lines are set at joined widths
+    // no probe has read a hanging hyphen from.
+    complex || xlsxWrapHyphenHangOff() ? undefined : (at) => owners[at]?.("-") ?? 0);
 }
 
 /** The rule over `text`, `advanceAt(index, character)` the advance of the
@@ -496,9 +607,21 @@ export function officeHintedWrapRunLines(runs: readonly OfficeHintedWrapRun[], c
  * lines, not 8 and 18). The API's _wrap is the same rule.
  *
  * `endGapAt(index)`: the pixels a line ending at that character takes after
- * it (an italic run's gap when the line ends inside the run). */
+ * it (an italic run's gap when the line ends inside the run).
+ *
+ * `hyphenAt(index)`: the advance of the hyphen at that index, which a line
+ * ending with it does not take of the room -- the hyphen hangs (the API's
+ * reading 1421, xlsxWrapLineEndHyphenHangs; lookwin lw281/p4: Windows Excel's
+ * own rows on resave, Calibri 11, Arial 10 and Source Sans Pro 11 in columns
+ * a pixel apart: "…nnn-" at the text's end, before a break, before a space
+ * and a break, and as a long word's only break all stand a line while the
+ * line less its last hyphen fits; of "--" only the last hangs; an en or em
+ * dash, a slash, a comma, a full stop, a closing bracket, a soft hyphen and a
+ * non-breaking hyphen take their widths). R566-X05's "…Jerome W. Breslin,
+ * Shayn Peirce-", 203 px in its 198 px room, one line. */
 function wrapWith(text: string, advanceAt: (at: number, ch: string) => number | undefined, columnPx: number, emPx = 15,
-  options: OfficeHintedWrapOptions = {}, digitPx?: number, endGapAt?: (at: number) => number): string[] | undefined {
+  options: OfficeHintedWrapOptions = {}, digitPx?: number, endGapAt?: (at: number) => number,
+  hyphenAt?: (at: number) => number): string[] | undefined {
   if (!Number.isFinite(columnPx)) return undefined;
   const room = officeHintedWrapRoom(columnPx, emPx, options.normalDigitPx, digitPx);
   const end = (at: number) => (endGapAt ? endGapAt(at) : 0);
@@ -542,7 +665,9 @@ function wrapWith(text: string, advanceAt: (at: number, ch: string) => number | 
       let follow = 0;
       if (spaced && !token.endsWith("-") && all[tokenIndex + 1] === " ") follow = advanceAt(at, " ") ?? 0;
       const tail = end(tokenAt + chars.length - 1);
-      if (!first && width + pendingWidth + tokenWidth + follow + tail <= room + 1e-9) {
+      // The hyphen the token ends with, were the line to end after it.
+      const hang = hyphenAt && token.endsWith("-") ? hyphenAt(tokenAt + chars.length - 1) : 0;
+      if (!first && width + pendingWidth + tokenWidth - hang + follow + tail <= room + 1e-9) {
         line += pendingSpaces + token;
         width += pendingWidth + tokenWidth;
         pendingSpaces = "";
@@ -568,7 +693,7 @@ function wrapWith(text: string, advanceAt: (at: number, ch: string) => number | 
       // ...alone, where the first word does not fit after them: it starts
       // the next line (R454-X16's U58, a space before a 17-digit coordinate
       // wider than its 127 px column: five lines, 25 in all, not 24).
-      if (line && width + tokenWidth + tail > room + 1e-9) {
+      if (line && width + tokenWidth - hang + tail > room + 1e-9) {
         lines.push(line);
         line = "";
         width = 0;
@@ -584,7 +709,8 @@ function wrapWith(text: string, advanceAt: (at: number, ch: string) => number | 
       if (spaced && follow > 0 && !opensParagraph && tokenWidth + tail <= room + 1e-9 && tokenWidth + tail + follow > room + 1e-9) limit = room - follow;
       for (let index = 0; index < chars.length; index += 1) {
         const value = widths[index] ?? 0;
-        if (width + value + end(tokenAt + index) > limit + 1e-9 && width > 0) {
+        const held = hang && index === chars.length - 1 ? value - hang : value;
+        if (width + held + end(tokenAt + index) > limit + 1e-9 && width > 0) {
           lines.push(line);
           line = "";
           width = 0;

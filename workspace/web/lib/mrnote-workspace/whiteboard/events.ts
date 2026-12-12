@@ -364,9 +364,175 @@ export interface BoardCreateRequest {
    
   readonly attachmentId?: string;
   readonly natural?: { readonly w: number; readonly h: number };
+  /** For a picture that is the first frame of a video (mrlab «画布创作»): the video's notebook attachment. */
+  readonly videoAttachmentId?: string;
+  /** For a picture made by AI: how it was made (validate.py `recipe`), so it can be made again as a node. */
+  readonly recipe?: Readonly<Record<string, unknown>>;
+  /** The things it was made from: it is put beside them and a connector is drawn from each to it. */
+  readonly fromElementIds?: readonly string[];
+  /** The id it is made with, when what asks for it goes on to connect things to it (a UUID; else the board's own). */
+  readonly elementId?: string;
+  /** The place kept for it while it was being made (a ghost, below): it is put exactly there. */
+  readonly ghostId?: string;
   /** Where it was dropped (client px): its middle. Null: the middle of the view (an icon picked in the gallery). */
   readonly clientX: number | null;
   readonly clientY: number | null;
+}
+
+/** The one picture selected on the board, for what is made from a picture (mrlab «画布创作»: a video from it). */
+export interface BoardPickedPicture {
+  readonly id: string;
+  /** Its picture ("" for a generator that has not been run yet). */
+  readonly attachment: string;
+  /** Where it stands (board units) and its picture's own size, when known. */
+  readonly xywh?: readonly [number, number, number, number];
+  readonly natural?: { readonly w: number; readonly h: number } | null;
+  /** The video it already carries, if it is a video's first frame. */
+  readonly video: string | null;
+  /** How it was made by AI (a node that can be made again), if it was. */
+  readonly recipe?: Readonly<Record<string, unknown>> | null;
+  /** What is connected into it now: pictures and things with words (the board's connectors that end on it). */
+  readonly inputs?: readonly BoardNodeInput[];
+  /** The AI-made things connected out of it (made again after it when the person asks for those too). */
+  readonly outputs?: readonly string[];
+}
+
+export type BoardNodeInput =
+  | { readonly kind: "picture"; readonly id: string; readonly attachment: string }
+  | { readonly kind: "words"; readonly id: string; readonly text: string };
+
+function sameNode(a: BoardPickedPicture | null, b: BoardPickedPicture | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.attachment === b.attachment && a.video === b.video && String(a.xywh) === String(b.xywh)
+    && JSON.stringify([a.recipe ?? null, a.inputs ?? [], a.outputs ?? []]) === JSON.stringify([b.recipe ?? null, b.inputs ?? [], b.outputs ?? []]);
+}
+
+// The board's layer answers for any of its pictures (a node made again after the one before it).
+let nodeReader: ((id: string) => BoardPickedPicture | null) | null = null;
+export function provideBoardNodes(reader: ((id: string) => BoardPickedPicture | null) | null): void {
+  nodeReader = reader;
+}
+export function boardNode(id: string): BoardPickedPicture | null {
+  return nodeReader ? nodeReader(id) : null;
+}
+
+/** A node made again: its picture (and video) are changed where it stands. */
+export interface BoardNodeResult {
+  readonly id: string;
+  readonly attachmentId: string;
+  readonly natural?: { readonly w: number; readonly h: number };
+  readonly videoAttachmentId?: string;
+  readonly recipe?: Readonly<Record<string, unknown>>;
+}
+const nodeResults: BoardNodeResult[] = [];
+const nodeResultListeners = new Set<() => void>();
+export function queueBoardNodeResult(result: BoardNodeResult): void {
+  nodeResults.push(result);
+  nodeResultListeners.forEach((listener) => listener());
+}
+export function takeBoardNodeResults(): BoardNodeResult[] {
+  return nodeResults.splice(0, nodeResults.length);
+}
+export function subscribeBoardNodeResults(listener: () => void): () => void {
+  nodeResultListeners.add(listener);
+  return () => nodeResultListeners.delete(listener);
+}
+
+let pickedPicture: BoardPickedPicture | null = null;
+const pickedPictureListeners = new Set<() => void>();
+
+/** The board's layer says which single picture is selected (null: none, or more than one thing). */
+export function announceBoardPickedPicture(next: BoardPickedPicture | null): void {
+  if (sameNode(pickedPicture, next)) return;
+  pickedPicture = next;
+  pickedPictureListeners.forEach((listener) => listener());
+}
+
+export function boardPickedPicture(): BoardPickedPicture | null {
+  return pickedPicture;
+}
+
+export function subscribeBoardPickedPicture(listener: () => void): () => void {
+  pickedPictureListeners.add(listener);
+  return () => pickedPictureListeners.delete(listener);
+}
+
+// Every picture of a selection that is pictures only, in the order they were selected (mrlab «画布创作»: a picture
+// drawn from several). Empty when nothing is selected or anything else is selected with them.
+let pickedPictures: readonly BoardPickedPicture[] = [];
+
+export function announceBoardPickedPictures(next: readonly BoardPickedPicture[]): void {
+  if (next.length === pickedPictures.length && next.every((each, index) => each.id === pickedPictures[index]!.id && each.attachment === pickedPictures[index]!.attachment)) return;
+  pickedPictures = next;
+  pickedPictureListeners.forEach((listener) => listener());
+}
+
+export function boardPickedPictures(): readonly BoardPickedPicture[] {
+  return pickedPictures;
+}
+
+// The words of a selection made of pictures and things with words (notes, text boxes), in the order selected: what
+// is made from the selection is asked in them too, and a connector is drawn from each (a note kept as a brand's
+// colours and tone serves every thing made from it). Empty when anything else is selected.
+export interface BoardPickedWords {
+  readonly id: string;
+  readonly text: string;
+}
+let pickedWords: readonly BoardPickedWords[] = [];
+export function announceBoardPickedWords(next: readonly BoardPickedWords[]): void {
+  if (next.length === pickedWords.length && next.every((each, index) => each.id === pickedWords[index]!.id && each.text === pickedWords[index]!.text)) return;
+  pickedWords = next;
+  pickedPictureListeners.forEach((listener) => listener());
+}
+export function boardPickedWords(): readonly BoardPickedWords[] {
+  return pickedWords;
+}
+
+// ---- a place kept on the board for something being made (mrlab «画布创作») -------------------------------------
+// While a picture or video is drawn, the board shows where it will stand: a ghost, drawn by the board's layer in
+// the board's own space (it moves and zooms with it), seen on this device only and never stored -- a reload
+// forgets it, and nothing is left behind when the making fails. What asks for it gives where it wants it (a client
+// point, or the things it is made from); the layer says where it stands, and the thing made is put exactly there.
+export interface BoardGhost {
+  readonly id: string;
+  readonly kind: "picture" | "video";
+  /** What is being made, in a few words. */
+  readonly label: string;
+  readonly startedAt: number;
+  /** The shape it is expected to have. */
+  readonly natural?: { readonly w: number; readonly h: number };
+  readonly fromElementIds?: readonly string[];
+  readonly clientX: number | null;
+  readonly clientY: number | null;
+  /** Where the layer put it (board units); null until it has. */
+  readonly xywh: readonly [number, number, number, number] | null;
+}
+/** A place asked for: where the layer finds room, or exactly `at` (over a node that is being made again). */
+export type BoardGhostRequest = Omit<BoardGhost, "xywh"> & { readonly at?: readonly [number, number, number, number] };
+
+let ghosts: readonly BoardGhost[] = [];
+const ghostListeners = new Set<() => void>();
+function ghostsChanged(next: readonly BoardGhost[]): void {
+  ghosts = next;
+  ghostListeners.forEach((listener) => listener());
+}
+export function queueBoardGhost(request: BoardGhostRequest): void {
+  const { at, ...ghost } = request;
+  ghostsChanged([...ghosts.filter((each) => each.id !== ghost.id), { ...ghost, xywh: at ?? null }]);
+}
+export function placeBoardGhost(id: string, xywh: readonly [number, number, number, number]): void {
+  if (ghosts.some((each) => each.id === id && !each.xywh)) ghostsChanged(ghosts.map((each) => (each.id === id ? { ...each, xywh } : each)));
+}
+export function dropBoardGhost(id: string): void {
+  if (ghosts.some((each) => each.id === id)) ghostsChanged(ghosts.filter((each) => each.id !== id));
+}
+export function boardGhosts(): readonly BoardGhost[] {
+  return ghosts;
+}
+export function subscribeBoardGhosts(listener: () => void): () => void {
+  ghostListeners.add(listener);
+  return () => ghostListeners.delete(listener);
 }
 
 const creates: BoardCreateRequest[] = [];

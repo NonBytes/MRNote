@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "f0b6a7e826ecb490a3add7d8a70358ea6c41255d",
+  "sourceCommit": "8512e62816fc62cae3cfa44ee06185496ea2f0cd",
   "editors": [
     "code",
     "pdf",
@@ -10,33 +10,33 @@
   "counts": {
     "code": {
       "files": 160,
-      "lines": 102759,
+      "lines": 102760,
       "stubs": 0
     },
     "pdf": {
-      "files": 751,
-      "lines": 478104,
+      "files": 757,
+      "lines": 481222,
       "stubs": 0
     },
     "docs": {
-      "files": 397,
-      "lines": 207681,
+      "files": 400,
+      "lines": 209253,
       "stubs": 0
     },
     "sheets": {
       "files": 569,
-      "lines": 323832,
+      "lines": 324207,
       "stubs": 0
     },
     "slides": {
-      "files": 355,
-      "lines": 175850,
+      "files": 354,
+      "lines": 175676,
       "stubs": 0
     },
     "core": {
-      "files": 2019,
-      "lines": 963662,
-      "stubs": 115
+      "files": 2041,
+      "lines": 970759,
+      "stubs": 116
     }
   },
   "frozen": {

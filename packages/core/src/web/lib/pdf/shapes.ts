@@ -1063,8 +1063,9 @@ export function buildAreaHighlightPayload(input: {
     x2: input.x2,
     y2: input.y2,
     color,
-    // A thin border in the same hue so the wash has a crisp edge.
-    width: DEFAULT_SHAPE_WIDTH,
+    // A hairline in the same hue so the wash has a crisp edge: a shape's own
+    // outline (3.7 pt on a Letter page) framed it in solid amber once saved.
+    width: PDF_SHAPE_MIN_WIDTH,
     fillColor: color,
     fillOpacity,
   });

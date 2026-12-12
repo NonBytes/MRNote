@@ -81,6 +81,11 @@ import {
   presentationChartPatchOnV2,
 } from "../../../../lib/presentation-chart-upgrade";
 import { applyAttrPatch, isAttrPathKey, parseAttrPath, setAtAttrPath } from "../../../../lib/attr-path-patch";
+import {
+  documentTableDesignAuthorityFromNode,
+  normalizeDocumentTableDesignState,
+  type DocumentTableDesignState,
+} from "../../../../lib/document-table-design-authority";
 import type { ScriptStep } from "@/lib/copilot-script";
 import { presentationBlockSchema } from "../../../../lib/native-page-schemas";
 import { applyPresentationButtonChanges } from "../../../../lib/presentation-button-changes";
@@ -2069,6 +2074,62 @@ function patchedDocumentNodeAttrs(
   } else {
     delete nextAttrs[MRNOTE_SOURCE_ATTR];
   }
+  if (node.type.name === "table") {
+    return withImportedTableLook(node, patch, nextAttrs);
+  }
+  return nextAttrs;
+}
+
+/** A Table Style Options switch and the look of Word's `w:tblLook` it is. */
+const TABLE_STYLE_LOOK_KEYS: Readonly<Record<string, keyof DocumentTableDesignState["look"]>> = {
+  tableStyleTotalRow: "lastRow",
+  tableStyleFirstColumn: "firstColumn",
+  tableStyleLastColumn: "lastColumn",
+  tableStyleBandedRows: "bandedRows",
+  tableStyleBandedColumns: "bandedColumns",
+};
+
+/**
+ * An imported Word table's Table Style Options live in its design authority
+ * (`source.tableDesignAuthority.current.look`, the table's `w:tblLook`), as
+ * the Table Design tab sets them (`setDocumentTableDesignState`): its own
+ * `tableStyle*` attrs are the editor's defaults, which the page draws and the
+ * save writes from neither. A command switching one is set on the look, so
+ * the page shows it and the file takes it; the attrs stay as they were. A
+ * table whose authority is not editable refuses the switch (null), never a
+ * command said done with nothing changed. `window.__docsImportedTableLookCommandOff`
+ * restores the old behaviour.
+ */
+function withImportedTableLook(
+  node: ProseMirrorNode,
+  patch: Record<string, unknown>,
+  nextAttrs: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const switched = Object.keys(patch).filter((key) => key in TABLE_STYLE_LOOK_KEYS);
+  if (!switched.length) return nextAttrs;
+  if (
+    typeof window !== "undefined" &&
+    (window as unknown as { __docsImportedTableLookCommandOff?: boolean })
+      .__docsImportedTableLookCommandOff === true
+  ) {
+    return nextAttrs;
+  }
+  const authority = documentTableDesignAuthorityFromNode(node);
+  if (!authority) return nextAttrs;
+  if (!authority.receipt.editable) return null;
+  const look = { ...authority.current.look };
+  for (const key of switched) {
+    if (typeof patch[key] !== "boolean") return null;
+    look[TABLE_STYLE_LOOK_KEYS[key]] = patch[key] as boolean;
+    nextAttrs[key] = node.attrs[key];
+  }
+  const current = normalizeDocumentTableDesignState({ styleId: authority.current.styleId, look });
+  if (!current) return null;
+  const source = (node.attrs[MRNOTE_SOURCE_ATTR] ?? {}) as Record<string, unknown>;
+  nextAttrs[MRNOTE_SOURCE_ATTR] = {
+    ...source,
+    tableDesignAuthority: { ...authority, current },
+  };
   return nextAttrs;
 }
 

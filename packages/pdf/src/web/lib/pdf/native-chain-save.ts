@@ -8,6 +8,7 @@ import { isLosslessDurableNativeSaveReceipt, readNativeSaveReceiptSnapshot } fro
 import type { PageItem } from "@mrnote/core/web/lib/notebook-sdk.ts";
 import { pageStoredJsonEquals } from "@mrnote/core/web/lib/page-save-acknowledgement.ts";
 import { isMraiNativeBytesPublishRecord } from "./engine/native/bytes-publish-record";
+import { MRAI_NATIVE_SOURCE_CONSOLIDATION_KIND } from "./engine/native/source-consolidation";
 import type { PdfSharedStateRecord } from "./engine/shared-state-bridge";
 
 /** The most revisions one chain carries (the server's bound). */
@@ -223,4 +224,135 @@ export function readPdfNativeLandedRecords(input: Readonly<{
     steps.push(Object.freeze({ record: record as unknown as PdfSharedStateRecord, page: stepPage }));
   }
   return steps.length ? Object.freeze(steps) : null;
+}
+
+/** The ids a journal answers for: each record's own, the record a source
+ * consolidation was made on (it ends on that record), and the records it
+ * compacted that it keeps restore evidence for (`restorableHistory`, each
+ * entry named for its forward record): a record the server folded into the
+ * file is the server's, whatever record the rewrite ended on. */
+export function pdfNativeJournalRecordIds(journal: unknown): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const entry of Array.isArray(journal) ? journal : []) {
+    const record = row(entry);
+    if (!record) continue;
+    if (typeof record.id === "string") ids.add(record.id);
+    const origin = row(record.sourceConsolidation)?.originTransactionId;
+    if (typeof origin === "string") ids.add(origin);
+    if (record.kind !== MRAI_NATIVE_SOURCE_CONSOLIDATION_KIND || !Array.isArray(record.restorableHistory)) continue;
+    for (const evidence of record.restorableHistory) {
+      const id = row(evidence)?.id;
+      if (typeof id === "string") ids.add(id);
+    }
+  }
+  return ids;
+}
+const journalIds = pdfNativeJournalRecordIds;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function pdfNativeJournalRewrittenPast(input: Readonly<{
+  previous: unknown;
+  journal: unknown;
+  ownIds: Iterable<string>;
+  resourceId?: string | null;
+}>): boolean {
+  const entries = Array.isArray(input.journal) ? input.journal : [];
+  const previous = Array.isArray(input.previous) ? input.previous : [];
+  const head = row(entries[0]);
+  if (!head || head.kind !== MRAI_NATIVE_SOURCE_CONSOLIDATION_KIND || typeof head.id !== "string") return false;
+  const origin = row(head.sourceConsolidation)?.originTransactionId;
+  if (typeof origin !== "string" || !origin) return false;
+  if (head.id === row(previous[0])?.id) return false;
+  const resourceId = row(head.source)?.resourceId;
+  if (input.resourceId && typeof resourceId === "string" && resourceId !== input.resourceId) return false;
+  // Made on one of `previous`'s records before its last: a rewrite of less.
+  const terminal = row(previous.at(-1))?.id;
+  if (origin !== terminal && previous.some((entry) => row(entry)?.id === origin)) return false;
+  const held = journalIds(entries);
+  for (const id of input.ownIds) if (held.has(id) || origin.startsWith(`${id}:`)) return false;
+  return true;
+}
+
+/**
+ * The queue's oldest edits, in order, that the server's journal holds under
+ * their own ids (or a consolidation made on them): written there by this
+ * window, by another tab that took the rows it saved of them, or by the
+ * server's own writer. Empty when it does not hold the oldest.
+ */
+export function pdfNativeQueueLeadingOnServer(journal: unknown, operationIds: readonly string[]): readonly string[] {
+  const ids = journalIds(journal);
+  const leading: string[] = [];
+  for (const id of operationIds) {
+    if (!ids.has(id)) break;
+    leading.push(id);
+  }
+  return leading;
+}
+
+/**
+ * How a native save that was not confirmed met the server's page, read from
+ * that page: `"landed"` when the record it sent is on the server's journal
+ * (under its id, or the origin of a consolidation), saved on past -- another
+ * tab or the server's own writer wrote the same edit, or the request was
+ * answered too late; `"peer"` when another window's version came first and
+ * holds nothing of it (the journal the record stood on with records after
+ * it, or that journal consolidated, or that journal under another file); null
+ * when it is neither, and the save stays unconfirmed.
+ *
+ * `previous` is the journal the record was planned on and `collection` that
+ * journal with the record appended.
+ */
+export function pdfNativeSaveMetServerPage(input: Readonly<{
+  previous: unknown;
+  collection: unknown;
+  previousVersion: number;
+  server: Readonly<{ version: number; journal: unknown; receiptOutputSha256: string | null;
+    receiptResourceId: string | null }>;
+  source: Readonly<{ resourceId: string; sourceSha256: string }>;
+}>): "peer" | "landed" | null {
+  const { server } = input;
+  if (!Number.isFinite(server.version) || server.version <= input.previousVersion) return null;
+  const previous = Array.isArray(input.previous) ? input.previous : [];
+  const ours = Array.isArray(input.collection) ? row(input.collection.at(-1)) : null;
+  const ourId = typeof ours?.id === "string" ? ours.id : null;
+  const entries = Array.isArray(server.journal) ? server.journal : [];
+  if (ourId && journalIds(entries).has(ourId)) return "landed";
+  // The chain the record stood on rewritten as one revision, named for the
+  // chain's last record, and what came after it.
+  const head = row(entries[0]);
+  const terminalId = row(previous.at(-1))?.id;
+  if (typeof terminalId === "string" && head?.kind === MRAI_NATIVE_SOURCE_CONSOLIDATION_KIND &&
+    row(head.sourceConsolidation)?.originTransactionId === terminalId) return "peer";
+  // Or that chain with another window's records after it, rewritten as one.
+  if (ourId && pdfNativeJournalRewrittenPast({ previous, journal: entries, ownIds: [ourId],
+    resourceId: input.source.resourceId })) return "peer";
+  if (entries.length < previous.length) return null;
+  if (entries.length === previous.length) {
+    // No record more than the record stood on: only a save that wrote the
+    // file again is one it cannot follow.
+    const output = server.receiptOutputSha256?.toLowerCase() ?? null;
+    if (!output || server.receiptResourceId !== input.source.resourceId ||
+      output === input.source.sourceSha256.toLowerCase()) return null;
+  }
+  let matches = false;
+  try { matches = pageStoredJsonEquals(previous as JsonValue, entries.slice(0, previous.length) as JsonValue); }
+  catch { matches = false; }
+  return matches ? "peer" : null;
 }

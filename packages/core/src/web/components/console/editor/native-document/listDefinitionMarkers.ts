@@ -53,6 +53,7 @@ import { officePrimaryFontFamily } from "../../../office-ribbon/officeTypography
 import {
   ListCounterState,
   bulletListDefinition,
+  listDefinitionsEqual,
   listMarkerText,
   normalizeDocumentListStyles,
   normalizeListDefinition,
@@ -152,6 +153,26 @@ export function explicitOrderedListLevel(list: PmNode): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 8
     ? value
     : null;
+}
+
+/** `globalThis.__docsBulletListDefinitionOff = true`: a bullet list's own
+ *  `listDefinition` (reading 572) is not drawn; the gallery ladder draws it
+ *  as before (A/B). */
+function bulletListDefinitionOff(): boolean {
+  return (globalThis as { __docsBulletListDefinitionOff?: boolean }).__docsBulletListDefinitionOff === true;
+}
+
+/**
+ * The Word numbering a bullet list states it draws from (`listDefinition`,
+ * reading 572: an imported bullet list whose levels the gallery would not
+ * draw as Word does -- a lettered level under the bullet, a glyph of its
+ * own), or null. Such a list is the root of that numbering, as an ordered
+ * list with a definition is: its nested lists are the definition's deeper
+ * levels, and a list moved a level down draws that level's marker.
+ */
+export function ownBulletListDefinition(list: PmNode): ListDefinition | null {
+  if (list.type.name !== "bulletList" || bulletListDefinitionOff()) return null;
+  return normalizeListDefinition(list.attrs.listDefinition);
 }
 
 interface WalkContext {
@@ -593,6 +614,27 @@ function listItemContainers(
 }
 
 /**
+ * Whether a bullet list's own marker attributes are the marker its own
+ * definition gives the level it was read at (`listLevel`, else 0): the
+ * import states both. A gallery pick (Bullets) or Define New Bullet since
+ * names another glyph, and that pick draws.
+ */
+function definitionStatesOwnMarker(list: PmNode): boolean {
+  const own = ownBulletListDefinition(list);
+  if (!own) return false;
+  if (list.attrs.bulletPicture != null) return false;
+  const read = own.levels[explicitOrderedListLevel(list) ?? 0];
+  if (!read || read.format !== "bullet") return false;
+  const glyph =
+    typeof list.attrs.bulletGlyph === "string" && list.attrs.bulletGlyph
+      ? list.attrs.bulletGlyph
+      : list.attrs.bulletStyle == null || list.attrs.bulletStyle === "disc"
+        ? read.text
+        : bulletGlyph(normalizeBulletStyle(list.attrs.bulletStyle));
+  return glyph === read.text;
+}
+
+/**
  * A bullet level drawn inside a defined numbering (a Word definition whose
  * levels mix numbers and bullets). The glyph, its font and alignment are the
  * bullet list's own (Bullets gallery / Define New Bullet change them there);
@@ -604,6 +646,11 @@ function bulletLevelEntry(
   level: number,
 ): ListLevelDefinition {
   const base = definition.levels[level];
+  // A bullet list stating the definition (reading 572) states its marker
+  // too, as the import read it at its own level: that marker is the
+  // definition's, not a pick of the list's. Moved to another level (an item
+  // demoted, the list nested under another item), it draws that level's.
+  if (definitionStatesOwnMarker(list)) return base;
   const ownGlyph =
     typeof list.attrs.bulletGlyph === "string" && list.attrs.bulletGlyph
       ? list.attrs.bulletGlyph
@@ -664,6 +711,10 @@ function walkDefinedList(
   const entry = bullets
     ? bulletLevelEntry(list, definition, safeLevel)
     : definition.levels[safeLevel];
+  // A bullet list of a numbering it states itself (reading 572) at a level
+  // that numbers: Word shows the level's number ("a." under the bullet,
+  // corpus R567-D47), counted with the instance.
+  const numbered = bullets && entry.format !== "bullet";
   const noMarker = bullets && list.attrs.bulletPicture === "missing";
   list.forEach((item, offset) => {
     const itemPos = listPos + 1 + offset;
@@ -708,9 +759,9 @@ function walkDefinedList(
       if (!continuation) {
         const values = state.advance(definition, safeLevel);
         ctx.probe?.levels.set(paragraphPos, safeLevel);
-        if (!bullets) ctx.probe?.values.set(paragraphPos, values[safeLevel]);
+        if (!bullets || numbered) ctx.probe?.values.set(paragraphPos, values[safeLevel]);
         if (!noMarker) {
-          const text = bullets ? entry.text : listMarkerText(definition, safeLevel, values);
+          const text = bullets && !numbered ? entry.text : listMarkerText(definition, safeLevel, values);
           ctx.probe?.labels?.set(paragraphPos, text);
           // A level that states no size draws its number in the size Word
           // gives it (the paragraph mark's, as the import read it): the
@@ -746,6 +797,12 @@ function walkDefinedList(
     item.forEach((child, childOffset) => {
       const childPos = itemPos + 1 + childOffset;
       if (child.type.name === "bulletList") {
+        const ownBullets = ownBulletListDefinition(child);
+        if (ownBullets && !listDefinitionsEqual(ownBullets, definition)) {
+          // Another numbering instance nested here (reading 572).
+          visitBulletRoot(ctx, child, childPos, ownBullets, { level: level + 1, containerPt: childContainer });
+          return;
+        }
         walkDefinedList(ctx, child, childPos, level + 1, definition, state, childContainer);
         return;
       }
@@ -935,6 +992,24 @@ function visitOrderedRoot(
   if (chain) ctx.byChain.set(chain, entry);
 }
 
+/**
+ * A bullet list stating the numbering it draws from (reading 572): a
+ * numbering instance of its own, its items at its stated level (or the
+ * one its nesting gives it), its nested lists that numbering's deeper
+ * levels. Nothing continues it or is continued from it (a bullet counts
+ * nothing a later list shows).
+ */
+function visitBulletRoot(
+  ctx: WalkContext,
+  list: PmNode,
+  pos: number,
+  definition: ListDefinition,
+  nested?: { level: number; containerPt: number },
+): void {
+  const baseLevel = explicitOrderedListLevel(list) ?? nested?.level ?? 0;
+  walkDefinedList(ctx, list, pos, baseLevel, definition, new ListCounterState(), nested?.containerPt ?? 0);
+}
+
 /** Does this ordered list draw anything through this walk on its own? */
 function orderedListNeedsWalk(list: PmNode): boolean {
   return (
@@ -972,11 +1047,14 @@ function visitListsBelow(
     item.forEach((child, childOffset) => {
       const childPos = itemPos + 1 + childOffset;
       const name = child.type.name;
+      const ownBullets = name === "bulletList" ? ownBulletListDefinition(child) : null;
       if (name === "orderedList" && orderedListNeedsWalk(child)) {
         visitOrderedRoot(ctx, child, childPos, {
           level: childLevel,
           containerPt: itemContainer,
         });
+      } else if (ownBullets) {
+        visitBulletRoot(ctx, child, childPos, ownBullets, { level: childLevel, containerPt: itemContainer });
       } else if (name === "orderedList" || name === "bulletList" || name === "taskList") {
         visitListsBelow(ctx, child, childPos, childLevel, itemContainer, native);
       }
@@ -1109,6 +1187,10 @@ function needsWalk(doc: PmNode): boolean {
       if (orderedListNeedsWalk(node)) found = true;
       return !found;
     }
+    if (name === "bulletList" && ownBulletListDefinition(node)) {
+      found = true;
+      return false;
+    }
     if (name === "heading") {
       if (node.attrs.listKind != null) found = true;
       return false;
@@ -1150,6 +1232,13 @@ export function buildListDefinitionDecorations(
     if (name === "orderedList") {
       visitOrderedRoot(ctx, node, pos);
       return false;
+    }
+    if (name === "bulletList") {
+      const ownBullets = ownBulletListDefinition(node);
+      if (ownBullets) {
+        visitBulletRoot(ctx, node, pos, ownBullets);
+        return false;
+      }
     }
     if (name === "bulletList" || name === "taskList") {
       // Not drawn here itself, but an ordered list nested in it is a

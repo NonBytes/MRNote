@@ -389,7 +389,7 @@ function shapeParagraphRunSizes(shape: SpreadsheetShapeStyle, text: string): (nu
 export function spreadsheetShapeTextDrawsLayout(shape: SpreadsheetShapeStyle): boolean {
   const layout = normalizeOfficeTextLayout(shape.textLayout);
   if (!layout) return false;
-  return officeTextLayoutLines(shape.text ?? "", layout).some(
+  return spreadsheetShapeLayoutLines(shape.text ?? "", layout).some(
     (line) => line.marker !== null || line.marginPx !== 0 || Boolean(line.align) || lineSpaced(line),
   );
 }
@@ -418,7 +418,7 @@ export function spreadsheetShapeEditorParagraphs(
   const ownAlign = shapeOwnAlign(shape);
   const fontSize = shapeTextSize(shape);
   const runSizes = shapeParagraphRunSizes(shape, text);
-  return officeTextLayoutLines(text, layout).map((line, index) => {
+  return spreadsheetShapeLayoutLines(text, layout).map((line, index) => {
     const css = shapeTextLineCss(
       line,
       ownAlign ?? (textBox ? "left" : "center"),
@@ -556,7 +556,7 @@ export function SpreadsheetShapeTextBody({
     [shape.textLayout],
   );
   const lines = useMemo(
-    () => officeTextLayoutLines(text, layout),
+    () => spreadsheetShapeLayoutLines(text, layout),
     [text, layout],
   );
   // East Asian text takes Office's East Asian line, read off the face the
@@ -851,6 +851,31 @@ const CSS_ALIGN: Readonly<Record<string, "left" | "center" | "right" | "justify"
 function shapeLineMarkerText(line: OfficeTextLine): string {
   if (line.marker === null) return "";
   return officeSymbolMarker(line.markerTypeface, line.marker) ?? line.marker;
+}
+
+
+
+
+
+
+
+
+
+export function spreadsheetShapeLayoutLines(
+  text: string,
+  layout: Parameters<typeof officeTextLayoutLines>[1],
+): OfficeTextLine[] {
+  const lines = officeTextLayoutLines(text, layout);
+  const first = lines[0];
+  if (
+    first?.spaceBeforePx &&
+    (globalThis as { __xlsxShapeFirstParagraphSpaceBeforeOff?: unknown }).__xlsxShapeFirstParagraphSpaceBeforeOff !== true
+  ) {
+    const drawn: OfficeTextLine = { ...first };
+    delete drawn.spaceBeforePx;
+    lines[0] = drawn;
+  }
+  return lines;
 }
 
 /** Whether a line states its own paragraph spacing. */
@@ -1154,7 +1179,7 @@ export function spreadsheetShapeTextPlacement(
         : undefined;
   let align = own;
   if (!align && layout) {
-    const stated = officeTextLayoutLines(shape.text ?? "", layout)
+    const stated = spreadsheetShapeLayoutLines(shape.text ?? "", layout)
       .map((line) => (line.align ? CSS_ALIGN[line.align] : undefined));
     if (stated.length > 0 && stated[0] && stated.every((value) => value === stated[0])) align = stated[0];
   }

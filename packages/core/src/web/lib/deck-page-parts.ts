@@ -226,6 +226,10 @@ export interface DeckStructuralChange {
     /** Whole slides, inline form. */
     readonly slides: readonly Rec[];
   }>;
+  /** Each deleted slide's words as this window last held it (`slideWordsForm`), by id: the server keeps a slide
+   * another member changed since (409 `deck_slide_edited_elsewhere`, read only with the deck's structural writes
+   * concurrent, SAVE-GUARANTEE S8). Absent: deleted whatever it now says. */
+  readonly bases?: Readonly<Record<string, Rec>>;
 }
 
 export type DeckPartStatus = "unknown" | "pending" | "ready" | "failed";
@@ -244,6 +248,9 @@ interface HeldPart<S> {
   readonly saved: Map<string, S>;
   /** Each slide's stored form as last saved (when known). */
   readonly savedStore: Map<string, string>;
+  /** Each slide's stored form as this read of the part gave it (what a delete names it by when this window has
+   * not saved it since, `deleteBaseOf`). */
+  readonly readStore: ReadonlyMap<string, Rec>;
   /** The part's live room, when it has one: changes go there (and are saved
    * from it), not by the part's own save. */
   room?: DeckPartRoomPort;
@@ -395,6 +402,59 @@ function slideRecordJson(record: Rec): string {
   const { hidden: _hidden, ...stated } = record;
   void _hidden;
   return JSON.stringify(stated);
+}
+
+/**
+ * What the server compares a slide by when it is deleted (`deck_part_slides.slide_words`): each block's id and kind
+ * and every `text` it holds, anywhere but its `source`. Nothing else travels (no pictures, no geometry): a delete of
+ * a picture-heavy slide does not send the slide.
+ */
+function deleteBasesOf(
+  deleted: readonly string[],
+  bases: ReadonlyMap<string, Rec | null>,
+): { bases?: Record<string, Rec> } {
+  const out: Record<string, Rec> = {};
+  for (const id of deleted) {
+    const base = bases.get(id);
+    if (base) out[id] = base;
+  }
+  return Object.keys(out).length > 0 ? { bases: out } : {};
+}
+
+export function slideWordsForm(slide: Rec): Rec {
+  const words = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      const kept = value.map(words).filter((item) => item !== undefined);
+      return kept.length > 0 ? kept : undefined;
+    }
+    const record = asRec(value);
+    if (!record) return undefined;
+    const out: Rec = {};
+    for (const [key, item] of Object.entries(record)) {
+      if (key === "source") continue;
+      if (key === "text" && typeof item === "string") {
+        out.text = item;
+        continue;
+      }
+      const kept = words(item);
+      if (kept !== undefined) out[key] = kept;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+  const blocks = Array.isArray(slide.blocks) ? slide.blocks : [];
+  return {
+    id: slide.id,
+    blocks: blocks.map((item) => {
+      const block = asRec(item);
+      if (!block) return {};
+      const kept = asRec(words(block)) ?? {};
+      return {
+        ...kept,
+        ...(block.id !== undefined ? { id: block.id } : {}),
+        ...(block.type !== undefined ? { type: block.type } : {}),
+      };
+    }),
+  };
 }
 
 /**
@@ -840,6 +900,8 @@ export class DeckPartsSession<S extends DeckSlideLike> {
       byId: new Map(slides.map((slide) => [slide.id, slide])),
       saved: new Map(),
       savedStore: new Map(),
+      readStore: new Map((Array.isArray(input.slides) ? input.slides : []).map(asRec)
+        .filter((slide): slide is Rec => typeof slide?.id === "string").map((slide) => [slide.id as string, slide])),
       // Its room's first reading is, nearly always, this same content: read
       // once, not twice (a part's schema check is most of the cost of
       // opening a long deck, and every part's room opens after it loads).
@@ -1243,16 +1305,12 @@ export class DeckPartsSession<S extends DeckSlideLike> {
       }
     }
     const base = this.baseIds ?? server;
-    this.queueStructuralChange(
-      content,
-      editorIds,
-      records,
-      server,
-      base,
-      // Only what the editor deleted: a slide the server added since it last
-      // read the order, and the editor has not shown yet, is not one.
-      deleted.filter((id) => base.has(id) && !this.droppedSinceBase.has(id)),
-    );
+    // Only what the editor deleted: a slide the server added since it last
+    // read the order, and the editor has not shown yet, is not one.
+    const editorDeleted = deleted.filter((id) => base.has(id) && !this.droppedSinceBase.has(id));
+    for (const id of [...this.deleteBases.keys()]) if (!editorDeleted.includes(id)) this.deleteBases.delete(id);
+    for (const id of editorDeleted) if (!this.deleteBases.has(id)) this.deleteBases.set(id, this.deleteBaseOf(id));
+    this.queueStructuralChange(content, editorIds, records, server, base, editorDeleted);
     this.queuePartDrafts(content, partRecords, live);
     const nextMarker: Rec = {
       schema: DOCUMENT_PARTS_SCHEMA,
@@ -1315,6 +1373,7 @@ export class DeckPartsSession<S extends DeckSlideLike> {
             }) as { slides: Rec[] };
             return { after, ids, slides: inline.slides };
           }),
+          ...deleteBasesOf(deleted, this.deleteBases),
         };
     const json = change ? JSON.stringify(change) : null;
     if (json === this.structuralJson) return;
@@ -1325,6 +1384,40 @@ export class DeckPartsSession<S extends DeckSlideLike> {
 
   private structural: DeckStructuralChange | null = null;
   private structuralJson: string | null = null;
+  /** Each slide this window deleted and has not sent yet, as it held it when the delete was made
+   * (`slideWordsForm`; null: not known). Taken once, at the delete: the part's room drops the slide right after. */
+  private readonly deleteBases = new Map<string, Rec | null>();
+
+  /** A deleted slide as this window last held it: a later part's slide as its live room holds it (this member's
+   * typing and every other member's that reached this window), else as its part was last saved here; a body slide
+   * as the server last sent it. */
+  private deleteBaseOf(id: string): Rec | null {
+    const part = this.ownerOf.get(id) ?? 0;
+    let record: Rec | null = null;
+    if (part === 0) {
+      record = this.serverBodySlides.get(id) ?? null;
+    } else {
+      const held = this.parts.get(part);
+      if (!held) return null;
+      if (held.room?.accepting) {
+        const slides = held.room.content().slides;
+        record = Array.isArray(slides) ? (slides.map(asRec).find((slide) => slide?.id === id) ?? null) : null;
+      }
+      if (!record) {
+        const stored = held.savedStore.get(id);
+        if (stored !== undefined) {
+          try {
+            record = asRec(JSON.parse(stored));
+          } catch {
+            record = null;
+          }
+        }
+      }
+      record ??= held.readStore.get(id) ?? null;
+    }
+    return record && record[DECK_STUB_FLAG] !== true ? slideWordsForm(record) : null;
+  }
+
   /** The server's body slides as it last sent them (store form), by id. */
   private serverBodySlides = new Map<string, Rec>();
 
@@ -1369,14 +1462,31 @@ export class DeckPartsSession<S extends DeckSlideLike> {
       for (const insert of change.inserts) for (const id of insert.ids) base.add(id);
       this.rebased(base);
     }
+    for (const id of change?.deletes ?? []) this.deleteBases.delete(id);
     this.structural = null;
     this.structuralJson = null;
     this.changed();
   }
 
+  /**
+   * Deletes the server did not make and that this window takes back (409 `deck_slide_edited_elsewhere`: another
+   * member changed the slide, the edit wins): no longer this window's own deletes, so the next reading of the order
+   * puts the slides back on the rail (`viewSlides` keeps a slide the window deleted itself off it) and the next save
+   * does not ask for the delete again.
+   */
+  takeBackDeletes(ids: readonly string[]): void {
+    if (this.baseIds) {
+      const base = new Set(this.baseIds);
+      for (const id of ids) base.delete(id);
+      this.baseIds = base;
+    }
+    for (const id of ids) this.deleteBases.delete(id);
+  }
+
   /** The change was not sent as it stands (the server's order moved on):
    * the next save works it out again from the order it reads then. */
   structuralDiscarded(): void {
+    this.deleteBases.clear();
     this.structural = null;
     this.structuralJson = null;
     this.changed();

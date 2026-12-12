@@ -35,7 +35,13 @@ import {
   type OfficeTextPaint,
 } from "./office-text-paint";
 import type { OfficeTextPaintStated } from "./office-text-paint-stated";
-import { officeTextPaintStatedIsAuthentic, officeTextPaintStatement } from "./office-text-3d";
+import {
+  officeTextPaintStatedIsAuthentic,
+  officeTextPaintStatement,
+  officeTextPaintWith3d,
+  officeTextStated3dEffects,
+  type OfficeText3dValues,
+} from "./office-text-3d";
 import type { SlideMaster } from "./presentation-master";
 import { shapeTextPaintPatch } from "./presentation-shape-buttons";
 import { resolvePresentationTextStyle } from "./presentation-text-style-resolve";
@@ -445,6 +451,59 @@ export function presentationObjectBlocksWithFontColor(
 
 /** Text Effects kinds that are the text body's (`a:bodyPr`), not a run's. */
 export const PRESENTATION_TEXT_BODY_EFFECTS: ReadonlySet<string> = new Set(["bevel", "rotation3d", "format3d"]);
+
+const TEXT_3D_KINDS = ["bevel", "format3d", "rotation3d"] as const;
+
+/** The 3-D a box's words stand in, the body's (`a:scene3d` / `a:sp3d`) whichever words wear it: undefined for none. */
+export function presentationBlockText3d(block: PresentationBlock): Partial<OfficeText3dValues> | undefined {
+  if (!isTextFrame(block)) return undefined;
+  for (const paint of [framePaint(block), ...frameRunPaints(block)]) {
+    const statement = paint && officeTextPaintStatement(paint);
+    const effects = statement ? officeTextStated3dEffects(statement) : {};
+    if (Object.keys(effects).length > 0) return effects;
+  }
+  return undefined;
+}
+
+/**
+ * `block` with its words in `threeD`, the 3-D of the frame it is painted with
+ * (`withPaintedBody`), in place of their own. It is the body's, not a run's
+ * (`PRESENTATION_TEXT_BODY_EFFECTS`), so it goes with an `a:bodyPr` replaced
+ * whole. A paint left with nothing but its colour gives the colour back.
+ */
+export function presentationBlockWithText3d<T extends PresentationBlock>(
+  block: T,
+  threeD: Partial<OfficeText3dValues> | undefined,
+): T {
+  if (!isTextFrame(block) || (!threeD && !presentationBlockText3d(block))) return block;
+  const inThreeD = (paint: OfficeTextPaint): OfficeTextPaint =>
+    TEXT_3D_KINDS.reduce((worn, kind) => officeTextPaintWith3d(worn, kind, threeD?.[kind] ?? null) ?? worn, paint);
+  if (threeD) return (presentationBlockWithWordArtPick(block, null, { edit: null, bodyEdit: inThreeD }) ?? block) as T;
+  const onlyItsColor = (paint: OfficeTextPaint) =>
+    paint.fill !== "none" &&
+    (paint.outline === "none" || !(paint.outlineWidthPt > 0)) &&
+    Object.keys(paint).every((key) => key === "fill" || key === "outline" || key === "outlineWidthPt" || key === "stated");
+  const flattened = (paint: OfficeTextPaint, color: unknown): { paint: OfficeTextPaint | null; color?: string } => {
+    const flat = inThreeD(paint);
+    if (!onlyItsColor(flat)) return { paint: flat };
+    const own = typeof color === "string" || paint.stated?.inheritedFill !== undefined;
+    return { paint: null, ...(own ? {} : { color: paint.fill }) };
+  };
+  const next = withEveryRun(block, (run) => {
+    if (!run.style?.textPaint) return run;
+    const { paint, color } = flattened(run.style.textPaint, run.style.color);
+    const painted = runWithPaint(run, paint);
+    return color ? { ...painted, style: { ...painted.style, color } } : painted;
+  }) as TextFrame & { textPaint?: unknown; style?: { color?: string } };
+  const own = framePaint(block);
+  if (own) {
+    const { paint, color } = flattened(own, next.style?.color);
+    if (paint) next.textPaint = paint;
+    else delete next.textPaint;
+    if (color) next.style = { ...next.style, color };
+  }
+  return presentationBlockWithCanonicalTextPaint(next as unknown as T);
+}
 
 /**
  * The colour a text box's words inherit when neither they nor the box state

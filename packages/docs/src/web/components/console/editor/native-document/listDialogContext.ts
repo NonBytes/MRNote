@@ -12,6 +12,7 @@ import type { EditorState } from "@tiptap/pm/state";
 
 import { normalizeBulletStyle } from "@mrnote/core/web/components/console/editor/native-document/bulletListStyle.ts";
 import { normalizeBulletAlign } from "./bulletListExtension";
+import { bulletRootNumberingAt } from "./listDefinitionGroups";
 import type { DocumentListDialogContext } from "./DocumentListDefinitionDialogs";
 import {
   headingListAtSelection,
@@ -54,9 +55,14 @@ export function documentListDialogContext(
       ? heading.node.attrs.listStyle
       : root?.node.attrs.listStyleType,
   );
+  // An ordered list under a bullet list stating its numbering (reading 572)
+  // draws from that numbering: the dialog opens on its level there, as
+  
+  const bulletRoot = heading ? null : bulletRootNumberingAt(state);
   const definition =
     (heading && headingListDefinition(heading.node.attrs)) ??
     normalizeListDefinition(root?.node.attrs.listDefinition) ??
+    bulletRoot?.definition ??
     presetListDefinition(orderedStyle);
 
   let numbering: DocumentListDialogContext["numbering"] = {
@@ -121,13 +127,14 @@ export function documentListDialogContext(
     // is only the fallback.
     level: heading
       ? normalizeListLevel(heading.node.attrs.listLevel)
-      : (probe.levels.get($from.before($from.depth)) ??
+      : (bulletRoot?.level ??
+        probe.levels.get($from.before($from.depth)) ??
         Math.min(Math.max(level, 0), 8)),
     start:
       (heading
         ? normalizeListStart(heading.node.attrs.listStart)
         : normalizeListStart(root?.node.attrs.start)) ??
-      definition.levels[0].start,
+      definition.levels[bulletRoot ? bulletRoot.level : 0].start,
     numbering,
     listStyles,
   };

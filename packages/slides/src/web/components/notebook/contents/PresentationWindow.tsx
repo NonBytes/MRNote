@@ -424,7 +424,7 @@ import {
   blocksWithShapeEffect,
   presentationShapeEffects,
   presentationTextFrameWithEffectsPatch,
-} from "../../../lib/presentation-shape-effects";
+} from "@mrnote/core/web/lib/presentation-shape-effects.ts";
 import type { PresentationShapeEffectsPanePatch } from "./presentation/presentationShapeEffectsPane";
 import type { OfficeGroupCameraControl } from "@mrnote/core/web/lib/office-group-camera.ts";
 import { presentationEffectsMenuLabels } from "@mrnote/core/web/components/notebook/contents/presentation/presentationEffectsLabels.ts";
@@ -468,7 +468,7 @@ import {
 import {
   presentationBlockWithLetterSpacingIn,
   presentationLetterSpacingAt,
-} from "../../../lib/presentation-run-spacing";
+} from "@mrnote/core/web/lib/presentation-run-spacing.ts";
 import {
   formatPresentationTextRuns,
   PRESENTATION_TEXT_BODY_EFFECTS,
@@ -642,7 +642,7 @@ import {
   officeNamedThemeColor,
   officeThemeColorGrid,
 } from "@mrnote/core/web/lib/office-theme-color-grid.ts";
-import { presentationThemeGridColors, presentationThemeSlotPicks, reconcilePresentationBlocksThemeColors, presentationBlocksWithPickedThemeColors, type PresentationThemeColorPick } from "@mrnote/core/web/lib/presentation-theme-color-binding.ts";
+import { presentationThemeGridColors, reconcilePresentationBlocksThemeColors, presentationBlocksWithPickedThemeColors, type PresentationThemeColorPick } from "@mrnote/core/web/lib/presentation-theme-color-binding.ts";
 const PresentationLinkDialog = lazyNamed(() => import("./presentation/PresentationLinkDialog"), "PresentationLinkDialog");
 import { PresentationHeaderFooterDialog } from "./presentation/PresentationHeaderFooterDialog";
 const PresentationColumnsDialog = lazyNamed(() => import("./presentation/PresentationColumnsDialog"), "PresentationColumnsDialog");
@@ -666,6 +666,7 @@ import {
 import { normalizeLinkTooltip } from "@mrnote/core/web/lib/presentation-link-settings.ts";
 import {
   blockWithActionSettings,
+  presentationBlockTakesAction,
   presentationObjectActionSettings,
   type PresentationObjectActionSettings,
 } from "../../../lib/presentation-action-settings";
@@ -899,6 +900,7 @@ import {
 import {
   formatPaintRunStylePatch,
   paintPresentationBlockFormat,
+  blockWordsUnderMaster,
 } from "../../../lib/presentation-format-painter-apply";
 import { toPngFilename } from "@mrnote/core/web/lib/export/svg-to-png.ts";
 import { pictureWithDpi } from "@mrnote/core/web/lib/export/picture-dpi.ts";
@@ -1061,7 +1063,7 @@ import {
   resolveTextBoxFill,
   DEFAULT_TEXTBOX_OUTLINE_COLOR,
 } from "@mrnote/core/web/lib/presentation-text-fill.ts";
-import { applySlideBackgroundToAll, importedPictureBackgroundUsesLocalFileOnly, isImportedInheritedSlideGraphic, isReplacedNativeMasterGraphic, officeThemeReplacesNativeMasterGraphics, resolveSlideBackgroundApplyAllCapability, resolveSlideBackgroundFill, resolveSlideBackgroundGraphicsCapability, resolveSlideBackgroundKindCapability, slideBackgroundCss, normalizeBgPicture, normalizeSolidBackgroundTransparency, type SlideBgKind } from "@mrnote/core/web/lib/presentation-slide-bg.ts";
+import { applySlideBackgroundToAll, importedPictureBackgroundUsesLocalFileOnly, isImportedInheritedSlideGraphic, isReplacedNativeMasterGraphic, officeThemeReplacesNativeMasterGraphics, resolveSlideBackgroundApplyAllCapability, resolveSlideBackgroundFill, resolveSlideBackgroundGraphicsCapability, resolveSlideBackgroundKindCapability, slideBackgroundCss, normalizeBgPicture, normalizeSolidBackgroundTransparency, SLIDE_BG_FIELDS, type SlideBgKind } from "@mrnote/core/web/lib/presentation-slide-bg.ts";
 import { isDrawableImageSource, isValidInlineImageSource } from "@mrnote/core/web/lib/inline-image-source.ts";
 // Kept for stylesheet order only (its named imports moved out of this file).
 import "./presentation/PresentationBackgroundFillFields";
@@ -1417,7 +1419,7 @@ import {
   distributeBlocksToSlideOrSelection,
   distributeMinimumTargets,
 } from "@mrnote/core/web/lib/presentation-object-buttons.ts";
-import { presentationDefaultNewSlideLayout, presentationDeckHasNativePptxSource, presentationDuplicateSlideIsWritable, presentationNewSlideVouchingSlide, presentationNewSlideFromLayoutIsWritable, presentationSlideHasNativePptxSource, presentationSlideLayoutCommandsAreWritable, presentationSlideNativeLayoutReceipt, presentationSlideResetIsWritable, headerFooterAfterDialog, slideWithNotes, SPEAKER_NOTES_MAX_LENGTH, type PresentationHeaderFooterDialogDraft, slideAfterReset, slideWithLayout, slidesWithNewSlideFromLayout } from "@mrnote/core/web/lib/presentation-slide-buttons.ts";
+import { presentationDefaultNewSlideLayout, presentationDeckHasNativePptxSource, presentationDuplicateSlideIsWritable, presentationNewSlideVouchingSlide, presentationNewSlideFromLayoutIsWritable, presentationSlideHasNativePptxSource, presentationSlideLayoutCommandsAreWritable, presentationSlideNativeLayoutReceipt, presentationSlideResetIsWritable, headerFooterAfterDialog, slidesWithOwnBandApplied, slideWithNotes, SPEAKER_NOTES_MAX_LENGTH, type PresentationHeaderFooterDialogDraft, slideAfterReset, slideWithLayout, slidesWithNewSlideFromLayout } from "@mrnote/core/web/lib/presentation-slide-buttons.ts";
 import {
   formatTextBlockRunSelection,
   type LiveTextSelection,
@@ -1436,6 +1438,7 @@ import {
   steppedRunFontSizePatch,
   stepFontSize,
 } from "@mrnote/core/web/lib/presentation-text-buttons.ts";
+import { presentationTextBlockCleared } from "../../../lib/presentation-clear-formatting";
 import { latinTextFontPatch } from "@mrnote/core/web/lib/presentation-runs.ts";
 import { withEquationFormatsRead } from "@mrnote/core/web/lib/presentation-equation-run-italic.ts";
 import {
@@ -1450,7 +1453,6 @@ import {
   textBlockWithAutofit,
   textBlockWithCase,
   textBlockWithColumnCount,
-  textBlockWithFormattingCleared,
   textBlockWithIndentShift,
   textBlockWithListCleared,
   textBlockWithListMarker,
@@ -1543,7 +1545,7 @@ import {
   presentationChartBlockForInsert,
   presentationFindChartTitleWritable,
 } from "../../../lib/presentation-chart-buttons";
-import { slideBackgroundKind, slidesRestyledForTheme, slidesWithServedTableStyleLooks, slideWithBackgroundKind, slideWithHiddenBackgroundGraphics, slideWithoutBackground, themeAfterPreset } from "../../../lib/presentation-design-buttons";
+import { slideBackgroundKind, slidesRestyledForTheme, slidesWithServedTableStyleLooks, slideWithBackgroundKind, slideWithOwnBackgroundPicked, slideWithHiddenBackgroundGraphics, slideWithResetBackground, themeAfterPreset } from "../../../lib/presentation-design-buttons";
 import {
   presentationCommentAuthoringBlock,
   PRESENTATION_COMMENT_AUTHORING_BLOCK_MESSAGE,
@@ -1564,7 +1566,7 @@ import {
   reconcileDeletedSlideRunLinks,
   reconcileSlideCommentAuthority,
 } from "@mrnote/core/web/lib/presentation-deck-commit.ts";
-import { copyTimelineStep, TIMELINE_CHART_SEQUENCES, timelineChartBackgroundOf, timelineChartSequenceOf, timelineTextSequenceOf, type TimelineChartSequence, type TimelineTextSequence, partitionTimelineSteps, presentationAnimationEffect, presentationMediaCallCommand, resolvePresentationAnimationEffectColor, pruneSequence, computeStepStartOffsets, timelineClickCount, type PresentationAnimationEffectId, type PresentationAnimationEffectOption, type AnimationSequenceEditOperation, type AnimationTimingValue, type TimelineAnimation, type TimelinePreviewFrame, type TimelineStep } from "@mrnote/core/web/lib/presentation-anim-timeline.ts";
+import { copyTimelineStep, TIMELINE_CHART_SEQUENCES, timelineChartBackgroundOf, timelineChartSequenceOf, timelineTextSequenceOf, type TimelineChartSequence, type TimelineTextSequence, partitionTimelineSteps, presentationAnimationEffect, presentationMediaCallCommand, resolvePresentationAnimationEffectColor, pruneSequence, sequenceAfterUngroup, computeStepStartOffsets, timelineClickCount, presentationMainSequenceAppendIndex, type PresentationAnimationEffectId, type PresentationAnimationEffectOption, type AnimationSequenceEditOperation, type AnimationTimingValue, type TimelineAnimation, type TimelinePreviewFrame, type TimelineStep } from "@mrnote/core/web/lib/presentation-anim-timeline.ts";
 import {
   applyAnimationSteps,
   copyAnimationSteps,
@@ -1603,6 +1605,7 @@ import {
   slidesWithStaleAutofitReceiptsDropped,
   type AutofitMode,
 } from "@mrnote/core/web/lib/presentation-autofit.ts";
+import { slidesWithSpacingPercentsFollowed } from "../../../lib/presentation-spacing-percent";
 import {
   presentationTextFitFrame,
   textFitAlign,
@@ -1678,7 +1681,7 @@ import {
   pictureIntoPlaceholder,
   type PlaceholderPictureKind,
 } from "@mrnote/core/web/lib/presentation-placeholder-picture.ts";
-import { isLayoutGraphicOnSlide, layoutBlocksInheritedBySlides, masterBlocksInheritedBySlides, nativeLayoutGraphicsForSlide, slideWithNativeLayoutBackground, slideWithNativeLayoutGraphics, slidesKeepingDesignGraphics, resolveSlideNativeLayout, resolveSlideMaster, mergeMasterTheme, mastersTakingThemePick, presentationSlideChartBodyFont, type SlideMaster, type SlideMasterLayout } from "@mrnote/core/web/lib/presentation-master.ts";
+import { isLayoutGraphicOnSlide, layoutBlocksInheritedBySlides, masterBlocksInheritedBySlides, nativeLayoutGraphicsForSlide, slideWithNativeLayoutBackground, slideWithNativeLayoutGraphics, slidesKeepingDesignGraphics, normalizeMasters, resolveSlideNativeLayout, resolveSlideMaster, mergeMasterTheme, mastersTakingThemePick, presentationSlideChartBodyFont, type SlideMaster, type SlideMasterLayout } from "@mrnote/core/web/lib/presentation-master.ts";
 import {
   resolveSlideRenderBlocks,
   isInheritedBlock,
@@ -1689,7 +1692,7 @@ import {
   presentationListIndexForPlace,
   presentationSlideReordersNativeObjects,
 } from "@mrnote/core/web/lib/presentation-paint-order.ts";
-import { DEFAULT_PRESENTATION_NOTES_SIZE, formatDeckDate, PRESENTATION_DATE_FIELD_FORMATS, type PresentationDateFieldFormat, headerFooterFromSlideBand, slidesWithOwnBandFooterText, headerFooterWithNotesHandouts, headerFooterWithoutSlideOwnBand, headerFooterWithSlideOverride, headerFootersEqual, normalizeHeaderFooter, resolveHeaderFooterForSlide, sanitizeFooterText, slideHeaderFooterOverride, type DeckHeaderFooter, type NotesHandoutsHeaderFooter, type PresentationDateFieldLocale, type PresentationNotesSize, type SlideHeaderFooterOverride } from "@mrnote/core/web/lib/presentation-header-footer.ts";
+import { DEFAULT_PRESENTATION_NOTES_SIZE, formatDeckDate, PRESENTATION_DATE_FIELD_FORMATS, type PresentationDateFieldFormat, headerFooterFromSlideBand, headerFooterWithNotesHandouts, headerFooterWithoutSlideOwnBand, headerFooterWithSlideOverride, headerFootersEqual, normalizeHeaderFooter, resolveHeaderFooterForSlide, sanitizeFooterText, slideHeaderFooterOverride, type DeckHeaderFooter, type NotesHandoutsHeaderFooter, type PresentationDateFieldLocale, type PresentationNotesSize, type SlideHeaderFooterOverride } from "@mrnote/core/web/lib/presentation-header-footer.ts";
 import {
   MAX_SECTIONS,
   addSection,
@@ -1941,7 +1944,7 @@ import PageSaveConflictBanner from "@mrnote/core/web/components/notebook/PageSav
 import "@mrnote/core/web/components/notebook/WindowNotice.tsx";
 import ImportedEditableStatusBar from "@mrnote/core/web/components/notebook/contents/ImportedEditableStatusBar.tsx";
 import ImportRepairDialog from "@mrnote/core/web/components/notebook/contents/ImportRepairDialog.tsx";
-import { deckFirstPartMovedOn, followImportRepairs, readImportRepairs, type ImportRepair } from "@mrnote/core/web/lib/import-repairs.ts";
+import { deckFirstPartMovedOn, followImportRepairs, importRepairHeadlineIn, readImportRepairs, type ImportRepair } from "@mrnote/core/web/lib/import-repairs.ts";
 import { PresentationChartThemeAccentsContext, PresentationChartThemeFontContext } from "./presentation/PresentationChartCanvas";
 import { chartThemeAccents as chartThemeAccentsOf } from "@mrnote/core/web/lib/office-charts/chart-color-palettes.ts";
 import {
@@ -1980,6 +1983,7 @@ import {
   presentationRovingBlockId,
   moveSelectionPaneObject,
   paneDisplayName,
+  applyBlockName,
   sanitizeBlockName,
   selectionPaneHasStableObjectIdentity,
   selectionPaneObjectIdentity,
@@ -3043,9 +3047,9 @@ const SLIDE_IMAGE_EXTENSION: Readonly<Record<SlideImageExportFormat, string>> = 
 
 /** The deck exports the PPTX loss check guards: the PPTX itself and the files
  * the server writes from it. */
-type DeckLossGatedExportFormat = "pptx" | "odp" | "ppt" | "potx" | "ppsx";
+type DeckLossGatedExportFormat = "pptx" | "odp" | "odg" | "ppt" | "potx" | "ppsx";
 function isDeckLossGatedExportFormat(format: PageExportFormat): format is DeckLossGatedExportFormat {
-  return format === "pptx" || format === "odp" || format === "ppt" || format === "potx" || format === "ppsx";
+  return format === "pptx" || format === "odp" || format === "odg" || format === "ppt" || format === "potx" || format === "ppsx";
 }
 
 /** A notes draft left in its box this long is written onto its slide. */
@@ -8110,10 +8114,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
     !autosave.readOnly &&
     selectionAuthority.disposition === "single" &&
     selectionAuthority.primary &&
-    (selectionAuthority.primary.type === "shape" ||
-      selectionAuthority.primary.type === "text" ||
-      selectionAuthority.primary.type === "image" ||
-      selectionAuthority.primary.type === "embed") &&
+    presentationBlockTakesAction(selectionAuthority.primary) &&
     canEditBlockContent(selectionAuthority.primary) &&
     !isBlockKeptReadOnly(selectionAuthority.primary)
       ? selectionAuthority.primary.id
@@ -10703,6 +10704,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
   // Keep a live adapter instead of giving theme mutations a second history /
   // autosave path: every Design theme or variant change must enter the same
   // atomic deck history as slides, masters and templates.
+  const commitDeckMastersRef = useRef<(nextMasters: readonly SlideMaster[]) => void>(() => undefined);
   const commitDeckThemeRef = useRef<
     (nextTheme: DeckTheme | undefined, options?: { replaceMasterBackgrounds?: boolean }) => void
   >(() => undefined);
@@ -10966,6 +10968,8 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       // Shrink text on overflow refits after every edit that lays the words
       // out anew -- reformatted, or in other theme fonts -- as PowerPoint's
       // does; a box nobody touched keeps the step its file stores.
+      // A spacing the file states as a percentage follows its words' new size.
+      nextSlides = slidesWithSpacingPercentsFollowed(nextSlides, slidesRef.current);
       nextSlides = slidesWithStaleAutofitReceiptsDropped(
         nextSlides,
         slidesRef.current,
@@ -11433,6 +11437,10 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [classicDeckReady, pageId]);
+
+  useEffect(() => {
+    commitDeckMastersRef.current = (nextMasters) => commitDeck(slidesRef.current, normalizeMasters(nextMasters));
+  }, [commitDeck]);
 
   useEffect(() => {
     commitDeckThemeRef.current = (nextTheme, options) => {
@@ -15315,9 +15323,15 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
     (patch: Partial<SlideModel>, coalesceKey?: string) => {
       const rendered = slides[activeIndex];
       const live = slidesRef.current;
+      // A background picked on the slide is its own (readings row 1214).
+      const picked = SLIDE_BG_FIELDS.some((field) => field in patch);
       if (live === slides || !rendered) {
         const nextSlides = slides.map((slide, index) =>
-          index === activeIndex ? { ...slide, ...patch } : slide,
+          index === activeIndex
+            ? picked
+              ? slideWithOwnBackgroundPicked({ ...slide, ...patch })
+              : { ...slide, ...patch }
+            : slide,
         );
         commitSlides(nextSlides, coalesceKey);
         return;
@@ -15333,7 +15347,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       // then spell only this author's text and are rebuilt to spell both.
       const [merged] = reconcileCollaborativeSlideText([liveSlide], [mergePageDocumentDelta(
         { slide: liveSlide as unknown as JsonValue },
-        { slide: { ...rendered, ...patch } as unknown as JsonValue },
+        { slide: (picked ? slideWithOwnBackgroundPicked({ ...rendered, ...patch }) : { ...rendered, ...patch }) as unknown as JsonValue },
         { slide: rendered as unknown as JsonValue },
       ).slide as unknown as SlideModel]);
       commitSlides(
@@ -16005,15 +16019,26 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       );
       headerFooterDialogSourceRef.current = null;
       setHeaderFooterDialogOpen(false);
-      if (headerFootersEqual(headerFooterRef.current, next)) return;
-      // A slide that holds its footer as its own block shows the new text in it.
+      // A slide that holds its band as its own blocks shows the new text in
+      // its footer, and no block of a piece that is off.
       const masters = mastersRef.current;
-      const banded = slidesWithOwnBandFooterText(
+      const banded = slidesWithOwnBandApplied(
         liveSlides,
         next,
         scope === "all" ? null : [source.activeSlideId],
         (slide) => (resolveSlideNativeLayout(slide, masters ?? [])?.builtInLayoutId ?? slide.layout) === "title",
+        () => crypto.randomUUID(),
       );
+      if (!banded && headerFootersEqual(headerFooterRef.current, next)) return;
+      const shown = new Set((banded ?? liveSlides)[activeIndexRef.current]?.blocks.map((block) => block.id));
+      if ([...selectedBlockIdsRef.current].some((id) => !shown.has(id))) {
+        // A selected footer, date or number just taken off is no selection.
+        const emptySelection = new Set<string>();
+        selectedBlockIdsRef.current = emptySelection;
+        selectedBlockIdRef.current = null;
+        setSelectedBlockIds(emptySelection);
+        setSelectedBlockId(null);
+      }
       commitDeck(
         banded ?? liveSlides,
         mastersRef.current,
@@ -18263,7 +18288,9 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           return false;
         }
         const slide = slidesRef.current[activeIndexRef.current];
-        const nextIndex = slide?.animationSequence?.length ?? 0;
+        // The new step's place: the end of the slide's own sequence, before
+        // its trigger groups (`presentationMainSequenceAppendIndex`).
+        const nextIndex = presentationMainSequenceAppendIndex(slide?.animationSequence ?? []);
         const applied = animationEffectCommandRef.current.execute(payload);
         if (
           applied &&
@@ -20468,6 +20495,23 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       ? t("presentation.deckParts.structureWaiting", { name: holder })
       : t("presentation.deckParts.structureWaitingSomeone") });
   }, [t]);
+  // A delete the server did not make: another member changed the slide after this window last held it (the edit
+  // wins, SAVE-GUARANTEE S8). The slide is back on the rail; the member may delete it anyway.
+  const onDeckDeleteKeptForEdit = useCallback((_slideId: string | null, deleteAnyway: () => void) => {
+    const said = toast({
+      title: t("presentation.deckParts.deleteKeptForEdit"),
+      duration: 15_000,
+      action: (
+        <ToastAction
+          altText={t("presentation.deckParts.deleteAnyway")}
+          data-testid="presentation-delete-anyway"
+          onClick={() => { said.dismiss(); deleteAnyway(); }}
+        >
+          {t("presentation.deckParts.deleteAnyway")}
+        </ToastAction>
+      ),
+    });
+  }, [t]);
   const selectedPictureSha = useMemo(() => {
     for (const block of activeSlide?.blocks ?? []) {
       if (block.type !== "image" || !selectedBlockIds.has(block.id)) continue;
@@ -20520,6 +20564,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
     onStructureChanged: onDeckStructureChanged,
     onStructureRefused: onDeckStructureRefused,
     onStructureWaiting: onDeckStructureWaiting,
+    onDeleteKeptForEdit: onDeckDeleteKeptForEdit,
     // An insert, delete or copy is this member's step of the room's history.
     roomStateVector: autosave.collaborationStateVector,
     applyRoomUpdate: autosave.applyOwnServerRoomUpdate,
@@ -23740,10 +23785,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       ) {
         return;
       }
-      const next = { ...block } as Record<string, unknown>;
-      if (name === undefined) delete next.name;
-      else next.name = name;
-      replaceBlock(blockId, next as unknown as PresentationBlock);
+      replaceBlock(blockId, applyBlockName(block, rawName));
     },
     [activeSlide, replaceBlock],
   );
@@ -25921,7 +25963,11 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           ? textSelectionRef.current
           : null;
       const committed = commitLiveTextBlockChange(blockId, (textBlock) =>
-        textBlockWithFormattingCleared(textBlock, selection),
+        presentationTextBlockCleared(textBlock, selection, {
+          slide: slidesRef.current[activeIndexRef.current],
+          theme: themeRef.current,
+          masters: mastersRef.current,
+        }),
       );
       return restoreTextSelectionAfterFormatCommit(
         blockId,
@@ -31701,8 +31747,11 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       // slide for one more click (PPT-B386).
       if (liveSlide.animationSequence?.length) {
         const validIds = new Set(nextBlocks.map((block) => block.id));
-        if (liveSlide.blocks.some((block) => !validIds.has(block.id))) {
-          const pruned = pruneSequence(liveSlide.animationSequence, validIds);
+        // ... and a group taken apart its own (`sequenceAfterUngroup`).
+        const left = sequenceAfterUngroup(liveSlide.animationSequence, liveSlide.blocks, nextBlocks);
+        const dropped = liveSlide.blocks.some((block) => !validIds.has(block.id));
+        if (dropped || left !== liveSlide.animationSequence) {
+          const pruned = dropped ? pruneSequence(left, validIds) : [...left];
           if (pruned.length > 0) nextSlide.animationSequence = pruned;
           else delete nextSlide.animationSequence;
         }
@@ -32559,8 +32608,9 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           const shape = blocks.find((block) => block.id === smartArtShape.id);
           return shape && canManipulateBlock(shape) ? flipBlocks(blocks, slide, [shape], axis) : null;
         }
+        // A chart or a table is a graphic frame PowerPoint neither turns nor mirrors.
         const targets = resolveLiveGeometryTargets(blocks);
-        return targets ? flipBlocks(blocks, slide, targets, axis) : null;
+        return targets?.every((block) => canChangePresentationChartFrame(block, "rotate")) ? flipBlocks(blocks, slide, targets, axis) : null;
       });
     },
     [commitLiveActiveBlocks, liveSmartArtGraphicSelected, liveSmartArtTurnShape, resolveLiveGeometryTargets],
@@ -32619,7 +32669,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
       }
       commitLiveActiveBlocks((blocks) => {
         const targets = resolveLiveGeometryTargets(blocks);
-        return targets ? quarterTurnBlocks(blocks, targets, direction) : null;
+        return targets?.every((block) => canChangePresentationChartFrame(block, "rotate")) ? quarterTurnBlocks(blocks, targets, direction) : null;
       });
     },
     [commitBlockRotation, commitLiveActiveBlocks, liveSmartArtGraphicSelected, liveSmartArtTurnShape, resolveLiveGeometryTargets],
@@ -35523,6 +35573,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           defaults: storedDefaultShape,
           lineDefaults: storedDefaultLine,
           themeStyle: themeObjectStyles,
+          themeColors: deckThemeGridColorsRef.current,
           ...(frame ? { frame } : {}),
         });
         if (!inserted || !actionSettings) return inserted;
@@ -36068,14 +36119,12 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
    */
   const applyShapeStyleRecipe = useCallback((recipe: OfficeShapeStyleRecipe) => {
     // A style paints with the theme's own colours: those it writes stay
-    // theme colours, as PowerPoint's style references do (PPT-A046).
-    themeColorPickRef.current = {
-      pick: presentationThemeSlotPicks(deckThemeGridColorsRef.current),
-      at: Date.now(),
-    };
+    // theme colours, as PowerPoint's style references do (PPT-A046), named
+    // by the style. A swatch picked just before has no part in it.
+    themeColorPickRef.current = null;
     return commitLiveActiveBlocks((blocks) => {
       const targets = resolveLiveDrawingTargets(blocks, isShapeStyleTarget);
-      return targets ? blocksWithShapeStyleRecipe(blocks, targets, recipe) : null;
+      return targets ? blocksWithShapeStyleRecipe(blocks, targets, recipe, deckThemeGridColorsRef.current) : null;
     });
   }, [commitLiveActiveBlocks, resolveLiveDrawingTargets]);
 
@@ -36663,7 +36712,9 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
         }
         return null;
       }
-      const snapshot = captureFormatSnapshot(selected);
+      const snapshot = captureFormatSnapshot(
+        blockWordsUnderMaster(selected, resolveSlideMaster(slidesRef.current[activeIndexRef.current], mastersRef.current)),
+      );
       return snapshot ? { snapshot, sourceId: selected.id } : null;
     },
     [getSingleLiveSelectedBlock, liveSmartArtGraphicSelected],
@@ -36843,7 +36894,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           }
           return painted as unknown as PresentationBlock;
         }
-        return paintPresentationBlockFormat(block, plan);
+        return paintPresentationBlockFormat(block, plan, resolveSlideMaster(liveSlide, mastersRef.current));
       });
       const nextSlide: SlideModel = { ...liveSlide, blocks: nextBlocks };
       commitSlides(
@@ -41115,7 +41166,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
   const resetActiveSlideBackground = () => {
     const live = slidesRef.current[activeIndexRef.current];
     if (!live || !resolveSlideBackgroundKindCapability(live.source, "none").enabled) return;
-    const next = slideWithoutBackground(live);
+    const next = slideWithResetBackground(live, mastersRef.current, themeRef.current);
     if (JSON.stringify(next) !== JSON.stringify(live)) {
       commitSlides(slidesRef.current.map((slide) => (slide === live ? next : slide)));
     }
@@ -41135,6 +41186,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
     const reset = slideAfterReset(
       liveSlide,
       layoutFrameSourceForTheme(themeRef.current),
+      { theme: themeRef.current, masters: mastersRef.current },
     );
     if (reset === liveSlide) return;
     commitSlides(
@@ -51729,6 +51781,7 @@ export default function PresentationWindow({ pageId, windowId, guestMode: guestM
           pageId={pageId}
           repairs={deckImportRepairs.repairs}
           title={t("presentation.importRepair.title", { name: title || t("pages.defaultPresentationTitle") })}
+          headline={importRepairHeadlineIn(deckImportRepairs.repairs, (key, values) => String(t(key as never, values as never)))}
           body={t("presentation.importRepair.body")}
           closeLabel={t("presentation.importRepair.close")}
           actionLabel={(action) => t(`importStatus.repairAction.${action}`)}

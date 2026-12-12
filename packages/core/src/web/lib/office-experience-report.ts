@@ -17,7 +17,7 @@
 import { isDoNotTrackEnabled, sendErrorBeacon } from "./errors/report-beacon";
 
 export type OfficeExperienceKind = "save_failure" | "partial" | "smartart_kept" | "pdf_long_way" | "layout_twitch"
-  | "room_durable_stalled" | "save_surface_stalled";
+  | "room_durable_stalled" | "save_surface_stalled" | "first_editable" | "editable_stall";
 
 const NAMES: Readonly<Record<OfficeExperienceKind, string>> = {
   save_failure: "OfficeSaveFailureShown",
@@ -40,6 +40,11 @@ const NAMES: Readonly<Record<OfficeExperienceKind, string>> = {
   // A save face saying "Saving..." or "Save" for 90 s with no request on its
   // way, by the inputs that make it so (lib/save-stall-report).
   save_surface_stalled: "SaveSurfaceStalled",
+  // A Word document's open to the first moment its body takes input, and the
+  // longest frame of the minute after, as buckets with the document's size
+  // and whether it was just imported (lib/docs-first-editable-report).
+  first_editable: "DocsFirstEditable",
+  editable_stall: "DocsEditableStall",
 };
 
 const FORMATS: Readonly<Record<string, string>> = {

@@ -40,6 +40,8 @@ import {
   PRESENTATION_OFFICE_THEME_SHAPE_LINE_EMU,
   PRESENTATION_OFFICE_VARIANT_IDS,
   isOfficeThemeVariantId,
+  presentationOfficeFrameTextColor,
+  presentationOfficeLayoutFrames,
   presentationOfficeTheme,
   presentationOfficeThemeHansFace,
   presentationOfficeThemeVariant,
@@ -2344,11 +2346,11 @@ export function resolveOfficeThemeDesign(
     colorSlots[slot] = variant.colors[slot];
   }
   const fontScheme: DeckThemeFontScheme = {
-    majorLatin: theme.fonts.major.latin,
-    minorLatin: theme.fonts.minor.latin,
+    majorLatin: variant.fonts.major.latin,
+    minorLatin: variant.fonts.minor.latin,
   };
-  const majorHans = presentationOfficeThemeHansFace(theme.fonts.major);
-  const minorHans = presentationOfficeThemeHansFace(theme.fonts.minor);
+  const majorHans = presentationOfficeThemeHansFace(variant.fonts.major);
+  const minorHans = presentationOfficeThemeHansFace(variant.fonts.minor);
   if (majorHans) fontScheme.majorHans = majorHans;
   if (minorHans) fontScheme.minorHans = minorHans;
   return {
@@ -2370,6 +2372,30 @@ export function resolveOfficeThemeDesign(
 }
 
 /**
+ * The colour an Office theme itself gives its titles, on a band of its own
+ * layouts (Dividend, Frame: white; Ion Boardroom: Background 2), under
+ * ``variantId`` -- when ``current`` is a deck of that very theme whose titles
+ * are in it: another variant keeps the layouts, the band with them. Else
+ * undefined: on another deck's layouts the catalog's canvas colour reads.
+ */
+function ownOfficeTitleInk(
+  current: DeckTheme | undefined,
+  themeId: string,
+  variantId: string,
+): string | undefined {
+  const identity = current?.identity;
+  const ink = normalizeThemeColor(current?.titleColor);
+  if (identity?.selectionKind !== "office" || identity.themeId !== themeId || !ink) return undefined;
+  const before = presentationOfficeThemeVariant(themeId, identity.variantId);
+  const after = presentationOfficeThemeVariant(themeId, variantId);
+  if (!before || !after || ink === before.titleColor) return undefined;
+  const frame = presentationOfficeLayoutFrames(themeId, before.id, "title-content")?.find(
+    (item) => item.role === "title" && presentationOfficeFrameTextColor(item, before) === ink,
+  );
+  return frame ? (presentationOfficeFrameTextColor(frame, after) ?? undefined) : undefined;
+}
+
+/**
  * Apply an Office theme (Design > Themes > Office) and one of its variants:
  * colours, colour slots and fonts come from the catalog; the imported
  * deck's `identity.source` (patchback authority) is kept.
@@ -2381,9 +2407,11 @@ export function applyOfficeThemeSelection(
 ): DeckTheme | undefined {
   const design = resolveOfficeThemeDesign(themeId, variantId);
   if (!design) return undefined;
-  const source = normalizeTheme(currentTheme)?.identity?.source;
+  const current = normalizeTheme(currentTheme);
+  const source = current?.identity?.source;
   return normalizeTheme({
     ...design,
+    titleColor: ownOfficeTitleInk(current, themeId, variantId) ?? design.titleColor,
     identity: {
       schemaVersion: PRESENTATION_THEME_IDENTITY_SCHEMA_VERSION,
       selectionKind: "office",
@@ -2633,8 +2661,10 @@ export function applyThemeVariantSelection(
   const selection = resolveThemeSelection(current);
   if (!selection || selection.selectionKind === "custom") return current;
   if (current?.identity?.selectionKind === "office") {
-    // Office variant: the variant's colour scheme replaces the colours; the
-    // fonts (and every other field) stay as they are.
+    // Office variant: a whole theme of its own in PowerPoint's .thmx, so its
+    // colour and font schemes replace the deck's, a Fonts pick or an imported
+    
+    // where the file took the variant's Calibri). Other fields stay.
     const variant = isOfficeThemeVariantId(variantId)
       ? resolveOfficeThemeDesign(current.identity.themeId, variantId)
       : undefined;
@@ -2643,13 +2673,16 @@ export function applyThemeVariantSelection(
     // file's master stated (`colorMap`) goes.
     const rest: DeckTheme = { ...current };
     delete rest.colorMap;
+    delete rest.fontSchemeId;
     return normalizeTheme({
       ...rest,
       background: variant.background,
-      titleColor: variant.titleColor,
+      titleColor: ownOfficeTitleInk(current, current.identity.themeId, variantId) ?? variant.titleColor,
       bodyTextColor: variant.bodyTextColor,
       accentColors: variant.accentColors,
       colorSlots: variant.colorSlots,
+      fontScheme: variant.fontScheme,
+      fontFamily: variant.fontFamily,
       identity: { ...current.identity, variantId },
     });
   }

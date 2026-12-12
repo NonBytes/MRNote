@@ -819,7 +819,11 @@ function presentationPlaceholderSourceIsValid(
     layoutStyle !== null &&
     typeof layoutStyle === "object" &&
     !Array.isArray(layoutStyle) &&
-    JSON.stringify(layoutStyle).length <= 4_096;
+    // Reset's record of the first-level row (`layoutStyle.levelOne`) holds the
+    // picture of a picture bullet, and is read only there
+    // (`parseNativeLayoutLevelOne`): it is not the baseline's to be measured
+    
+    JSON.stringify(layoutStyle, (key, value) => (key === "levelOne" ? undefined : value)).length <= 4_096;
   return (
     typeof source.shapeId === "string" &&
     /^shp[1-9][0-9]*$/.test(source.shapeId) &&
@@ -2801,6 +2805,17 @@ const presentationSlideBackgroundReceiptSchema = z.union([
       // No `p:bg` of its own: it shows its layout's (else its master's), and
       // the new layout's after Home > Layout (readings row 503).
       slideBackgroundFollowsLayout: z.literal(true).optional(),
+      // A slide with a colour map of its own (readings row 1214): what it
+      // shows when it follows its layout's background, drawn in its map
+      // (null: a theme picked since made it stale), and whether it follows it
+      // (false: a fill picked on it since).
+      slideBackgroundInherited: z
+        .union([
+          z.object({ backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional() }).strict(),
+          z.null(),
+        ])
+        .optional(),
+      slideBackgroundFollowsOwnMap: z.boolean().optional(),
     })
     .passthrough(),
   z
@@ -2818,6 +2833,8 @@ const PRESENTATION_SLIDE_BACKGROUND_RECEIPT_KEYS = [
   "slideBackgroundDisposition",
   "slideBackgroundRejectReason",
   "slideBackgroundFollowsLayout",
+  "slideBackgroundInherited",
+  "slideBackgroundFollowsOwnMap",
 ] as const;
 
 export const presentationSlideSourceSchema = z
@@ -3137,6 +3154,9 @@ const presentationTransitionSoundSchema = z
   )
   .transform((value) => normalizePresentationTransitionSound(value)!);
 
+/** The placeholders Insert > Header & Footer writes on a slide. */
+const HEADER_FOOTER_PLACEHOLDER_TYPES: ReadonlySet<unknown> = new Set(["dt", "ftr", "sldNum"]);
+
 function placeholderGeometryWithoutFlips(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value ?? {};
   const rest = { ...(value as Record<string, unknown>) };
@@ -3338,6 +3358,13 @@ export const presentationSlideSchema = z
           typeof source.shapeId === "string"
             ? placeholders.get(source.shapeId)
             : undefined;
+        // A date, footer or slide number Insert > Header & Footer added is in
+        // the saved file and not in this receipt, which is the original's; its
+        // save states its own (and stated the new theme's of one it rewrote,
+        
+        
+        const band = HEADER_FOOTER_PLACEHOLDER_TYPES.has(source.placeholderType);
+        if (band && !placeholder) return;
         if (
           !placeholder ||
           source.placeholderType !== placeholder.placeholderType ||
@@ -3354,11 +3381,12 @@ export const presentationSlideSchema = z
           // layout places, and the receipt reads none (`nativeLayoutGeometry`):
           // a flipped placeholder's own receipt refused the whole page
           
-          !pageDocumentJsonEquals(
-            placeholderGeometryWithoutFlips(source.layoutGeometry),
-            placeholder.layoutGeometry ?? {},
-          ) ||
-          !pageDocumentJsonEquals(source.layoutStyle, placeholder.layoutStyle)
+          (!band &&
+            (!pageDocumentJsonEquals(
+              placeholderGeometryWithoutFlips(source.layoutGeometry),
+              placeholder.layoutGeometry ?? {},
+            ) ||
+              !pageDocumentJsonEquals(source.layoutStyle, placeholder.layoutStyle)))
         ) {
           context.addIssue({
             code: z.ZodIssueCode.custom,
@@ -3875,7 +3903,7 @@ const presentationHeaderFooterSchema = z
       .optional(),
     slideOverrides: z
       .record(presentationHeaderFooterSlideOverrideSchema)
-      .refine((overrides) => Object.keys(overrides).length <= 200, {
+      .refine((overrides) => Object.keys(overrides).length <= MAX_PRESENTATION_SLIDES, {
         message: "Header/footer overrides exceed the slide limit",
       })
       .optional(),

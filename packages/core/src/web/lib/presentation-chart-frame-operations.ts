@@ -19,7 +19,7 @@ export function canChangePresentationChartFrame(
   // A chart is a graphic frame, and PowerPoint turns no graphic frame: its
   // selection wears no rotation handle and Size > Rotation is greyed (as a
   
-  if (operation === "rotate" && block.type === "chart") return false;
+  if (operation === "rotate" && (block.type === "chart" || block.type === "table")) return false;
   const source =
     block.source &&
     typeof block.source === "object" &&

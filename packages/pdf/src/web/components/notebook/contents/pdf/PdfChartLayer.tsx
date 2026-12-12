@@ -17,12 +17,15 @@
  * a selected chart out; Esc or a press elsewhere ends the selection.
  */
 import { pdfAnnotationSlotStyle } from "../../../../lib/pdf/annotation-stack-order";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { requestChartPicture } from "@mrnote/core/web/lib/office-charts/chart-picture-client.ts";
 import { managedNativeChartDirective, pdfChartPictureSize, type PdfChart } from "../../../../lib/pdf/managed-chart";
+import { managedObjectPageFrame, type ManagedObjectPageFrame, type PdfPageObjectDrawing } from "../../../../lib/pdf/managed-object-page-frame";
 
+import PdfAnnotationFrame from "./PdfAnnotationFrame";
 import { PdfSmartArtPicture } from "./PdfSmartArtPicture";
+import { usePdfManagedObjectDrawing } from "./usePdfManagedObjectDrawing";
 
 export interface PdfChartLayerProps {
   readonly charts: readonly PdfChart[];
@@ -32,6 +35,12 @@ export interface PdfChartLayerProps {
   readonly pageWidth: number;
   readonly pageHeight: number;
   readonly paintedDirectives: ReadonlyMap<string, string>;
+  /** Charts taken out, not yet written, still drawn by the shown revision. */
+  readonly takenOut?: ReadonlyArray<{ readonly id: string; readonly frame: ManagedObjectPageFrame }>;
+  /** What the page's canvas holds of the objects made here (undefined: not
+   * read), and the frames it is to be drawn without (usePdfManagedObjectDrawing). */
+  readonly drawing?: PdfPageObjectDrawing;
+  readonly onOmit?: (frames: readonly ManagedObjectPageFrame[]) => void;
   /** The accents the charts are painted against (an AI generated page's
    * theme, pdfChartThemeAccents); Office's default theme when empty. */
   readonly themeAccents?: readonly string[];
@@ -44,6 +53,9 @@ export interface PdfChartLayerProps {
   readonly onSelectionChange: (id: string | null) => void;
   readonly onChange: (chart: PdfChart) => void;
   readonly onDelete: (chart: PdfChart) => void;
+  /** A chart's change whose picture could not be drawn: it cannot be
+   * written, so the host puts the chart back and says so. */
+  readonly onPictureFailed?: (chart: PdfChart) => void;
   /** A gallery's hovered pick (or the data window's typing), drawn on its
    * chart until it goes. */
   readonly preview?: { readonly id: string; readonly attrs: unknown } | null;
@@ -63,15 +75,25 @@ function pictureSize(svg: string | null): { width: number; height: number } | nu
 }
 
 export function PdfChartLayer({
-  charts, cssWidth, cssHeight, pageWidth, pageHeight, paintedDirectives, themeAccents, fileDrawnIds, writable, selectedId,
-  onSelectionChange, onChange, onDelete, preview = null, t, stackRanks,
+  charts, cssWidth, cssHeight, pageWidth, pageHeight, paintedDirectives, takenOut, drawing: pageDrawing, onOmit, themeAccents, fileDrawnIds, writable, selectedId,
+  onSelectionChange, onChange, onDelete, onPictureFailed, preview = null, t, stackRanks,
 }: PdfChartLayerProps) {
   // Pictures of the charts the file draws, kept here: a chart only read back
   // is never written.
   const [filePictures, setFilePictures] = useState<ReadonlyMap<string, string>>(() => new Map());
   const accents = themeAccents?.length ? { themeAccents: [...themeAccents] } : {};
   const accentsKey = JSON.stringify(themeAccents ?? []);
-  const [drag, setDrag] = useState<{ id: string; kind: "move" | "size"; dx: number; dy: number; startX: number; startY: number } | null>(null);
+  // A move or a resize in flight on the selection frame: the object's
+  // picture follows it (page fractions).
+  const [live, setLive] = useState<{ id: string; box: ManagedObjectPageFrame } | null>(null);
+  // Where the file draws a chart it holds with no row of the page's: where
+  // it stood when first read, until a save of it gives the page its own.
+  const fileFrames = useRef(new Map<string, ManagedObjectPageFrame>());
+  for (const chart of charts) {
+    if (fileDrawnIds?.has(chart.id) && !fileFrames.current.has(chart.id)) {
+      fileFrames.current.set(chart.id, { x: chart.x, y: chart.y, width: chart.width, height: chart.height });
+    }
+  }
   // Pictures that could not be drawn, by what was asked (a chart changed
   // since is asked for again).
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
@@ -124,7 +146,11 @@ export function PdfChartLayer({
           else onChange({ ...chart, svg: picture.svg });
         })
         .catch(() => {
-          if (!controller.signal.aborted) setFailed((current) => new Set(current).add(key));
+          if (controller.signal.aborted) return;
+          // A change of a chart already here goes back (and may be tried
+          // again); one with no picture yet says it has none.
+          if (!local && !chart.svg && onPictureFailed && lastPictures.current.has(chart.id)) onPictureFailed(chart);
+          else setFailed((current) => new Set(current).add(key));
         });
     }
     return () => controller.abort();
@@ -150,7 +176,7 @@ export function PdfChartLayer({
     const onPress = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target?.closest) return;
-      if (target.closest('.pdf-viewer__chart, .pdf-viewer__office-ribbon, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"]')) return;
+      if (target.closest('.pdf-viewer__chart, [data-pdf-chart-frame], .pdf-viewer__office-ribbon, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"]')) return;
       onSelectionChange(null);
     };
     document.addEventListener("keydown", onKey);
@@ -161,82 +187,84 @@ export function PdfChartLayer({
     };
   }, [charts, onDelete, onSelectionChange, selectedId, writable]);
 
-  const startDrag = useCallback((event: ReactPointerEvent<HTMLElement>, chart: PdfChart, kind: "move" | "size") => {
-    if (!writable || event.button > 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setDrag({ id: chart.id, kind, dx: 0, dy: 0, startX: event.clientX, startY: event.clientY });
-  }, [writable]);
-  const moveDrag = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
-    setDrag((current) => current ? { ...current, dx: event.clientX - current.startX, dy: event.clientY - current.startY } : current);
-  }, []);
-  const endDrag = useCallback((chart: PdfChart) => {
-    const current = drag;
-    setDrag(null);
-    if (!current || current.id !== chart.id || (Math.abs(current.dx) < 2 && Math.abs(current.dy) < 2)) return;
-    if (current.kind === "move") {
-      // A chart the file draws, moved, takes the picture drawn of it here.
-      onChange({
-        ...chart,
-        ...(!chart.svg && filePictures.get(chart.id) ? { svg: filePictures.get(chart.id)! } : {}),
-        x: Math.min(1 - chart.width, Math.max(0, chart.x + current.dx / cssWidth)),
-        y: Math.min(1 - chart.height, Math.max(0, chart.y + current.dy / cssHeight)),
-      });
-      return;
-    }
-    // Sized anew: the picture is drawn again at the new size (above).
+  // The selection frame's move or resize, let go: the chart at its new place.
+  const commitFrame = (chart: PdfChart, percent: { x: number; y: number; width: number; height: number }) => {
+    const width = Math.min(1, Math.max(0.05, percent.width / 100));
+    const height = Math.min(1, Math.max(0.04, percent.height / 100));
+    const x = Math.min(1 - width, Math.max(0, percent.x / 100));
+    const y = Math.min(1 - height, Math.max(0, percent.y / 100));
+    const sized = Math.abs(width - chart.width) > 1e-6 || Math.abs(height - chart.height) > 1e-6;
+    // A chart the file draws, moved, takes the picture drawn of it here;
+    // one sized anew waits for its picture at the new size (above), which
+    // it is written with.
     onChange({
       ...chart,
-      width: Math.min(1 - chart.x, Math.max(0.05, chart.width + current.dx / cssWidth)),
-      height: Math.min(1 - chart.y, Math.max(0.04, chart.height + current.dy / cssHeight)),
+      ...(!sized && !chart.svg && filePictures.get(chart.id) ? { svg: filePictures.get(chart.id)! } : {}),
+      ...(sized && chart.kind !== "smartart" ? { svg: null } : {}),
+      x, y, width, height,
     });
-  }, [cssHeight, cssWidth, drag, filePictures, onChange]);
+  };
 
-  const painted = useMemo(() => new Map(charts.map((chart) =>
+  const saved = useMemo(() => new Map(charts.map((chart) =>
     [chart.id, Boolean(fileDrawnIds?.has(chart.id)) || paintedDirectives.get(chart.id) === managedNativeChartDirective(chart)])),
   [charts, fileDrawnIds, paintedDirectives]);
+  // The page's own drawing of a chart, where the shown revision drew it (its
+  // saved frame, not the one it has now).
+  const pageFrameOf = (chart: PdfChart) => fileDrawnIds?.has(chart.id)
+    ? fileFrames.current.get(chart.id) ?? null
+    : managedObjectPageFrame(paintedDirectives.get(chart.id));
+  // A SmartArt has no fill of its own: selected, the page's own drawing of it
+  // shows under its frame; only a drag shows its picture.
+  const drawing = usePdfManagedObjectDrawing({
+    objects: charts.map((chart) => ({
+      id: chart.id,
+      frame: pageFrameOf(chart),
+      leave: Boolean(saved.get(chart.id)) && live?.id !== chart.id &&
+        !(chart.id === selectedId && chart.kind !== "smartart"),
+      trusted: fileDrawnIds?.has(chart.id) ?? false,
+    })),
+    takenOut,
+    drawing: pageDrawing,
+    onOmit,
+  });
 
-  if (charts.length === 0) return null;
+  if (charts.length === 0 && drawing.covers.length === 0) return null;
   return (
     <div className="pdf-viewer__chart-layer" data-testid="pdf-chart-layer">
+      {drawing.covers.map((frame) => (
+        // Still drawn by the page, which is to be without it: changed and
+        
+        <div key={`cover:${frame.x}:${frame.y}:${frame.width}:${frame.height}`} className="pdf-viewer__table-cover" aria-hidden="true"
+          data-testid="pdf-object-cover"
+          style={{ left: frame.x * cssWidth, top: frame.y * cssHeight, width: frame.width * cssWidth, height: frame.height * cssHeight }} />
+      ))}
       {charts.map((chart) => {
         const selected = chart.id === selectedId;
-        const offset = drag && drag.id === chart.id ? drag : null;
-        // A SmartArt has no fill of its own: selected, the page's own drawing
-        // of it shows under its outline (a cover would hide the words under
-        // it too); only a drag shows its picture over a cover.
-        const shown = !painted.get(chart.id) || offset !== null || (selected && chart.kind !== "smartart");
-        const left = chart.x * cssWidth + (offset?.kind === "move" ? offset.dx : 0);
-        const top = chart.y * cssHeight + (offset?.kind === "move" ? offset.dy : 0);
-        const width = Math.max(16, chart.width * cssWidth + (offset?.kind === "size" ? offset.dx : 0));
-        const height = Math.max(12, chart.height * cssHeight + (offset?.kind === "size" ? offset.dy : 0));
+        const moving = live && live.id === chart.id ? live.box : null;
+        const shown = !drawing.isDrawn(chart.id);
+        const box = moving ?? chart;
+        const left = box.x * cssWidth;
+        const top = box.y * cssHeight;
+        const width = Math.max(16, box.width * cssWidth);
+        const height = Math.max(12, box.height * cssHeight);
         return (
           <div key={chart.id} className="pdf-viewer__chart-slot"
             data-stack-rank={stackRanks?.get(`chart:${chart.id}`)}
             style={pdfAnnotationSlotStyle(stackRanks?.get(`chart:${chart.id}`))}>
-            {painted.get(chart.id) && shown ? (
-              <div key="cover" className="pdf-viewer__table-cover" aria-hidden="true"
-                style={{ left: chart.x * cssWidth, top: chart.y * cssHeight, width: chart.width * cssWidth, height: chart.height * cssHeight }} />
-            ) : null}
             <div
               key="chart"
               role="img"
               aria-label={chart.kind === "smartart" ? t("pdf.smartArt.label") : t("pdf.chart.label")}
               data-pdf-object-kind={chart.kind ?? "chart"}
-              className={`pdf-viewer__chart${selected ? " pdf-viewer__chart--selected" : ""}${shown || selected ? "" : " pdf-viewer__chart--painted"}`}
+              className={`pdf-viewer__chart${selected && !writable ? " pdf-viewer__chart--selected" : ""}${shown || selected ? "" : " pdf-viewer__chart--painted"}`}
+              data-selected={selected ? "true" : undefined}
               data-testid="pdf-chart"
               data-chart-id={chart.id}
               style={{ left, top, width, height }}
               onPointerDown={(event) => {
                 event.stopPropagation();
                 if (!selected) onSelectionChange(chart.id);
-                else if (writable) startDrag(event, chart, "move");
               }}
-              onPointerMove={moveDrag}
-              onPointerUp={() => endDrag(chart)}
-              onPointerCancel={() => setDrag(null)}
             >
               {chart.kind === "smartart" ? (!shown ? null :
                 <PdfSmartArtPicture
@@ -265,20 +293,29 @@ export function PdfChartLayer({
                   </span>
                 );
               })()}
-              {selected && writable ? (
-                <button
-                  type="button"
-                  className="pdf-viewer__table-size"
-                  data-testid="pdf-chart-size"
-                  aria-label={t("pdf.table.resize")}
-                  title={t("pdf.table.resize")}
-                  onPointerDown={(event) => startDrag(event, chart, "size")}
-                  onPointerMove={moveDrag}
-                  onPointerUp={() => endDrag(chart)}
-                  onPointerCancel={() => setDrag(null)}
-                />
-              ) : null}
             </div>
+            {selected && writable ? (
+              // The selection frame every object of the page wears (a shape's,
+              // a picture's, a link's): eight grips, moved by its body, Delete
+              // and the arrow keys on it (PdfAnnotationFrame).
+              <div className="pdf-viewer__chart-frame" data-pdf-chart-frame="true">
+                <PdfAnnotationFrame
+                  rect={{ x: chart.x * 100, y: chart.y * 100, width: chart.width * 100, height: chart.height * 100 }}
+                  pageWidth={cssWidth}
+                  pageHeight={cssHeight}
+                  minWidth={5}
+                  minHeight={4}
+                  autoFocus
+                  onPreview={(preview) => setLive(preview ? {
+                    id: chart.id,
+                    box: { x: preview.x / 100, y: preview.y / 100, width: preview.width / 100, height: preview.height / 100 },
+                  } : null)}
+                  onCommit={(next) => commitFrame(chart, next)}
+                  onDelete={() => { onDelete(chart); onSelectionChange(null); }}
+                  testId="pdf-chart-selection-frame"
+                />
+              </div>
+            ) : null}
           </div>
         );
       })}

@@ -15,6 +15,8 @@ export interface ImportRepair {
   part: string;
   action: ImportRepairAction;
   detail: string;
+  /** The sheet a replaced worksheet part holds (server `xlsx_package_repairs`). */
+  sheet?: string;
 }
 
 const ACTIONS = new Set<ImportRepairAction>(["removed_part", "replaced_part", "removed_records", "repaired_records"]);
@@ -25,12 +27,14 @@ export function readImportRepairs(value: unknown): ImportRepair[] {
   const repairs: ImportRepair[] = [];
   for (const entry of value.slice(0, MAX_REPAIRS)) {
     if (!entry || typeof entry !== "object") continue;
-    const { part, action, detail } = entry as Record<string, unknown>;
+    const { part, action, detail, sheet } = entry as Record<string, unknown>;
     if (typeof action !== "string" || !ACTIONS.has(action as ImportRepairAction)) continue;
+    const sheetName = typeof sheet === "string" ? sheet.trim().slice(0, 120) : "";
     repairs.push({
       part: typeof part === "string" ? part.slice(0, 300) : "",
       action: action as ImportRepairAction,
       detail: typeof detail === "string" ? detail.slice(0, 600) : "",
+      ...(sheetName ? { sheet: sheetName } : {}),
     });
   }
   return repairs;
@@ -41,6 +45,52 @@ export function importRepairLine(repair: ImportRepair, actionLabel: string): str
   const where = repair.part ? ` ${repair.part}` : "";
   const why = repair.detail ? ` (${repair.detail})` : "";
   return `${actionLabel}:${where}${why}`;
+}
+
+/** A deck's slide part (`/ppt/slides/slideN.xml`): its N, the number the
+ * file gives it (PowerPoint names its slides' parts in their order when it
+ * saves). */
+const SLIDE_PART = /^\/?ppt\/slides\/slide([1-9]\d{0,4})\.xml$/i;
+
+/**
+ * The words the status bar shows for a report, so what was repaired is read
+ * at first sight and not only in the details: the first repair named, in
+ * words a reader knows (a replaced sheet by its sheet's name, a replaced
+ * slide by its number, any other part as a part of the file, never by its
+ * path: the paths stay in the details), and how many there are when there
+ * are more. The same in every editor.
+ */
+export function importRepairHeadline(
+  repairs: readonly ImportRepair[],
+  text: {
+    sheetReplaced: (name: string) => string;
+    slideReplaced: (number: number) => string;
+    unnamed: () => string;
+    more: (headline: string, count: number, more: number) => string;
+  },
+): string | null {
+  const first = repairs[0];
+  if (!first) return null;
+  const slide = first.action === "replaced_part" ? SLIDE_PART.exec(first.part.trim()) : null;
+  const headline = first.action === "replaced_part" && first.sheet
+    ? text.sheetReplaced(first.sheet)
+    : slide
+      ? text.slideReplaced(Number(slide[1]))
+      : text.unnamed();
+  return repairs.length > 1 ? text.more(headline, repairs.length, repairs.length - 1) : headline;
+}
+
+/** {@link importRepairHeadline} in the editors' own words (`importStatus.repairHeadline.*`). */
+export function importRepairHeadlineIn(
+  repairs: readonly ImportRepair[],
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string | null {
+  return importRepairHeadline(repairs, {
+    sheetReplaced: (name) => t("importStatus.repairHeadline.sheetReplaced", { name }),
+    slideReplaced: (number) => t("importStatus.repairHeadline.slideReplaced", { number }),
+    unnamed: () => t("importStatus.repairHeadline.unnamed"),
+    more: (headline, count, more) => t("importStatus.repairHeadline.more", { headline, count, more }),
+  });
 }
 
 /** Identifies one report (a later import with other repairs shows again). */

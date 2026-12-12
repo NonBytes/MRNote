@@ -3,17 +3,18 @@
  * Copyright (C) 2026 MRNote. SPDX-License-Identifier: AGPL-3.0-only
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
-import { nativeLayoutIdFromType, nativeLayoutModelLayoutId } from "@mrnote/core/web/lib/presentation-layouts.ts";
+import { nativeLayoutIdFromType, nativeLayoutModelLayoutId } from "./presentation-layouts";
 import {
   PRESENTATION_OFFICE_MAPPED_COLORS,
+  presentationOfficeFooterFrames,
   presentationOfficeFrameTextColor,
   presentationOfficeLayoutFrames,
   presentationOfficeThemeVariant,
   type PresentationOfficeColorMap,
-} from "@mrnote/core/web/lib/presentation-office-themes.ts";
-import { officeTransformedHex } from "@mrnote/core/web/lib/office-color-transform.ts";
-import { officeThemeFontGalleryEntry } from "@mrnote/core/web/lib/office-theme-fonts.ts";
-import type { DeckTheme } from "@mrnote/core/web/lib/presentation-theme.ts";
+} from "./presentation-office-themes";
+import { officeTransformedHex } from "./office-color-transform";
+import { officeThemeFontGalleryEntry } from "./office-theme-fonts";
+import { isThemeDesignVariantId, type DeckTheme } from "./presentation-theme";
 
 type Rec = Record<string, unknown>;
 
@@ -31,6 +32,8 @@ export interface NativeThemeFollow {
   slots: Map<string, { from: string; to: string }>;
   titleColor?: string;
   bodyColor?: string;
+  /** The date, footer and slide number colours of the new theme's layout of the slide's kind (`dt` / `ftr` / `sldNum`). */
+  footerColors?: Readonly<Record<string, string>>;
   /** The new theme's heading and body fonts, for a face that follows the theme. */
   fonts: { heading: string; body: string } | null;
   /** The picked theme, whose layouts state their own title and body colours. */
@@ -42,6 +45,13 @@ export interface NativeThemeFollow {
    * map of their own, stay as they are under an Office theme).
    */
   colorMap?: PresentationOfficeColorMap;
+  /**
+   * The theme picked before this one, whose colours the page's words were
+   * repainted in: its title and body colours on the slide, and its colour
+   * map. Absent when the deck is still under its file's own theme, which the
+   * blocks' readings name.
+   */
+  was?: NativeThemeFollow;
 }
 
 const MAPPED = new Set<string>(PRESENTATION_OFFICE_MAPPED_COLORS);
@@ -76,6 +86,8 @@ interface ColorBinding {
   to?: string;
   /** Where it stands: the master's text style is what the theme replaces. */
   owner: string;
+  /** Whether the name is the Hyperlink / Followed Hyperlink colour. */
+  link: boolean;
 }
 
 
@@ -103,10 +115,12 @@ function blockColorBindings(source: Rec, follow: NativeThemeFollow): ColorBindin
       : [];
     const drawn = (value: string | undefined) =>
       value && mods.length ? (officeTransformedHex(value, mods) ?? undefined) : value;
-    const from = drawn(follow.slots.get(slot)?.from);
+    // The slot the name took under the theme picked before, else the file's.
+    const before = follow.was?.colorMap && MAPPED.has(name) ? follow.was.colorMap[name as keyof PresentationOfficeColorMap] : slot;
+    const from = drawn(follow.slots.get(before)?.from);
     if (!from) return [];
     const now = MAPPED.has(name) ? map[name as keyof PresentationOfficeColorMap] : name;
-    return [{ from: from.toLowerCase(), to: drawn(follow.slots.get(now)?.to)?.toLowerCase(), owner }];
+    return [{ from: from.toLowerCase(), to: drawn(follow.slots.get(now)?.to)?.toLowerCase(), owner, link: name === "hlink" || name === "folHlink" }];
   });
 }
 
@@ -124,30 +138,56 @@ function blockColorMoves(source: Rec, follow: NativeThemeFollow): Map<string, st
   }));
 }
 
+/** The colour map a catalog theme's own master states: the default one. */
+const CATALOG_COLOR_MAP: PresentationOfficeColorMap = { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" };
+
+/** The map a file's dark masters keep under a theme of its own (`theme.colorMap`, readings row 826). */
+function nativeColorMap(theme: DeckTheme | undefined): PresentationOfficeColorMap | undefined {
+  const value = theme as unknown as Rec | undefined;
+  const map = record(value?.colorMap);
+  const slots = ["dk1", "lt1", "dk2", "lt2"];
+  return record(value?.identity)?.selectionKind === "native" && map && ["bg1", "tx1", "bg2", "tx2"].every((name) => slots.includes(String(map[name])))
+    ? (map as unknown as PresentationOfficeColorMap)
+    : undefined;
+}
+
+/** Whether a theme is a computed look of its file's own (Design > Variants: Soft, Deep, Contrast). */
+function nativeDesignVariant(theme: DeckTheme | undefined): boolean {
+  const identity = record((theme as unknown as Rec | undefined)?.identity);
+  return identity?.selectionKind === "native" && identity.variantId !== "base" && isThemeDesignVariantId(identity.variantId);
+}
+
 /**
- * The scheme an MRAI catalog theme writes (`_pptx_theme_patches_primary`):
- * Light 1 its ground, Dark 1 its title colour, Dark 2 its body colour, the
- * accents its six; the file's other slots (Light 2, the hyperlinks) kept.
- * Any other theme: what it states.
+ * The scheme an MRAI catalog theme, or a computed look of the file's own,
+ * writes (`_pptx_theme_patches_primary`): Light 1 its ground, Dark 1 its title
+ * colour, Dark 2 its body colour, the accents its six; the file's other slots
+ * (Light 2, the hyperlinks) kept. Any other theme: what it states.
  */
 function schemeOf(theme: DeckTheme | undefined): Rec | undefined {
   const value = theme as unknown as Rec | undefined;
   const stated = statedBy(theme).slots;
-  if (record(value?.identity)?.selectionKind !== "catalog") return stated;
+  if (record(value?.identity)?.selectionKind !== "catalog" && !nativeDesignVariant(theme)) return stated;
   const slots: Rec = { ...(stated ?? {}) };
   const set = (slot: string, color: unknown) => {
     const value_ = hex(color);
     if (value_) slots[slot] = value_;
   };
-  set("lt1", value?.background);
-  set("dk1", value?.titleColor);
-  set("dk2", value?.bodyTextColor);
+  const map = nativeColorMap(theme);
+  if (map) {
+    // A dark deck's own map: its ground in the slot it was read from, its
+    // titles in Text 1's, and its body on the masters alone.
+    const read = record(record(record(value?.identity)?.source)?.baseTheme)?.background;
+    set(hex(read) && hex(stated?.[map.bg2]) === hex(read) && hex(stated?.[map.bg1]) !== hex(read) ? map.bg2 : map.bg1, value?.background);
+    set(map.tx1, value?.titleColor);
+  } else {
+    set("lt1", value?.background);
+    set("dk1", value?.titleColor);
+    set("dk2", value?.bodyTextColor);
+  }
   (Array.isArray(value?.accentColors) ? value.accentColors : []).slice(0, 6).forEach((color, index) => set(`accent${index + 1}`, color));
   return slots;
 }
 
-/** The colour map a catalog theme's own master states: the default one. */
-const CATALOG_COLOR_MAP: PresentationOfficeColorMap = { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" };
 
 
 
@@ -168,13 +208,57 @@ function catalogThemeFollow(previous: DeckTheme | undefined, next: DeckTheme | u
   }
   const fonts = nativeThemeFontFollow(previous, next)?.fonts ?? null;
   if ([...slots.values()].every(({ from, to }) => from === to)) return fonts ? { colors: new Map(), slots: new Map(), fonts } : null;
-  return { colors: colorMoves([...slots.values()]), slots, fonts, colorMap: CATALOG_COLOR_MAP };
+  // The theme's master states its title and body colours itself, whatever name
+  // the file's master gave them: a master whose title is Background 1 drew
+  // Aperture's titles in its near-black ground, on that ground, and the save
+  
+  // themes takes them on its first master only; the save settles the rest.
+  const source = record(record((next as unknown as Rec).identity)?.source);
+  const stated = source && (source.themeCount ?? 1) === 1
+    ? { titleColor: hex((next as unknown as Rec).titleColor), bodyColor: hex((next as unknown as Rec).bodyTextColor) }
+    : {};
+  return { colors: colorMoves([...slots.values()]), slots, ...stated, fonts, colorMap: nativeColorMap(next) ?? CATALOG_COLOR_MAP };
+}
+
+/**
+ * What a theme picked over the file's own (``previous``) gives the words it
+ * repainted; undefined for the theme the deck was read with.
+ */
+function pickedThemeColors(previous: DeckTheme | undefined): NativeThemeFollow | undefined {
+  const value = previous as unknown as Rec | undefined;
+  const identity = record(value?.identity);
+  const read = record(record(identity?.source)?.colorSlots);
+  const current = schemeOf(previous);
+  if (!read || !current || SLOTS.every((slot) => hex(read[slot]) === hex(current[slot]))) return undefined;
+  const office = identity?.selectionKind === "office" && typeof identity.themeId === "string" && typeof identity.variantId === "string"
+    ? { themeId: identity.themeId, variantId: identity.variantId }
+    : null;
+  const ours = identity?.selectionKind === "catalog" || nativeDesignVariant(previous);
+  if (!office && (!ours || (record(identity?.source)?.themeCount ?? 1) !== 1)) return undefined;
+  return {
+    colors: new Map(), slots: new Map(), fonts: null,
+    titleColor: hex(value?.titleColor), bodyColor: hex(value?.bodyTextColor), ...(office ?? {}),
+    colorMap: office
+      ? presentationOfficeThemeVariant(office.themeId, office.variantId)?.colorMap
+      : nativeColorMap(previous) ?? CATALOG_COLOR_MAP,
+  };
 }
 
 /** The moves from ``previous`` to an Office (or MRAI catalog) ``next``; null when either says too little. */
 export function nativeThemeFollow(previous: DeckTheme | undefined, next: DeckTheme | undefined): NativeThemeFollow | null {
+  const follow = themeFollow(previous, next);
+  const was = follow && follow.slots.size > 0 ? pickedThemeColors(previous) : undefined;
+  return follow && was ? { ...follow, was } : follow;
+}
+
+function themeFollow(previous: DeckTheme | undefined, next: DeckTheme | undefined): NativeThemeFollow | null {
   const kind = record((next as unknown as Rec | undefined)?.identity)?.selectionKind;
   if (kind === "catalog") return catalogThemeFollow(previous, next);
+  // Design > Variants on the file's own theme, or back to it: the same scheme
+  // is written, over the file's own masters and their colour map. The words
+  // stayed as they were read, black on Contrast's dark ground, where the file
+  
+  if (kind === "native" && (nativeDesignVariant(previous) || nativeDesignVariant(next))) return catalogThemeFollow(previous, next);
   if (kind !== "office") return null;
   // The scheme the deck has now: a catalog theme picked before wrote its own.
   const before = { ...statedBy(previous), slots: schemeOf(previous) }, after = statedBy(next);
@@ -319,6 +403,10 @@ export function nativeSlideFontsUnderMaster(
 
 
 export function nativeSlideThemeFollow(follow: NativeThemeFollow, slide: unknown): NativeThemeFollow {
+  if (follow.was) {
+    const { was, ...rest } = follow;
+    return { ...nativeSlideThemeFollow(rest, slide), was: nativeSlideThemeFollow(was, slide) };
+  }
   const cascade = record(record(record(slide)?.source)?.layoutCascade);
   if (!cascade || !follow.themeId || !follow.variantId) return follow;
   const placeholders = Array.isArray(cascade.placeholders) ? cascade.placeholders : [];
@@ -333,7 +421,16 @@ export function nativeSlideThemeFollow(follow: NativeThemeFollow, slide: unknown
   };
   const titleColor = colorOf(["title"]) ?? follow.titleColor;
   const bodyColor = colorOf(["body", "content"]) ?? follow.bodyColor;
-  return titleColor === follow.titleColor && bodyColor === follow.bodyColor ? follow : { ...follow, titleColor, bodyColor };
+  // A date, footer and slide number take their own, not the body's: Facet's are grey and Accent 1 where its body
+  
+  const footerColors: Record<string, string> = {};
+  for (const frame of presentationOfficeFooterFrames(follow.themeId, follow.variantId, layoutId) ?? []) {
+    const color = frame.type ? presentationOfficeFrameTextColor(frame, variant) : null;
+    if (frame.type && color) footerColors[frame.type] = color;
+  }
+  const footers = Object.keys(footerColors).length > 0;
+  if (titleColor === follow.titleColor && bodyColor === follow.bodyColor && !footers) return follow;
+  return { ...follow, titleColor, bodyColor, ...(footers ? { footerColors } : {}) };
 }
 
 
@@ -382,8 +479,11 @@ export function nativeBlockFollowingTheme<B>(block: B, follow: NativeThemeFollow
   const layoutColor = hex(record(source.layoutStyle)?.color);
   const bindings = blockColorBindings(source, follow);
   const colors = bindings ? null : blockColorMoves(source, follow);
-  const themeColor = title ? follow.titleColor : follow.bodyColor;
-  const moved = (color: string, statedHere = false): string | undefined => {
+  const themeColorOf = (theme: NativeThemeFollow) =>
+    title ? theme.titleColor : (typeof kind === "string" ? theme.footerColors?.[kind] : undefined) ?? theme.bodyColor;
+  const themeColor = themeColorOf(follow);
+  const earlierColor = follow.was && kind ? themeColorOf(follow.was) : undefined;
+  const moved = (color: string, statedHere = false, link = false): string | undefined => {
     if (!bindings) {
       return kind && color === layoutColor ? themeColor ?? colors!.get(color) : colors!.get(color);
     }
@@ -395,8 +495,20 @@ export function nativeBlockFollowingTheme<B>(block: B, follow: NativeThemeFollow
     // 000000`) equal to the master's Text 1 is not Text 1, and PowerPoint's
     
     // runs turned white under Berlin, the file kept them black).
-    const binding = bindings.find((item) => item.from === color && (!statedHere || item.owner === "own"));
-    if (!binding) return undefined;
+    // A scheme may give a hyperlink the colour of an accent: a link's words are
+    
+    // sld270: Accent 1 and Hyperlink both #009ddd, an address drawn in Berlin's
+    // Accent 1 where the file drew its Hyperlink).
+    const named = bindings.filter((item) => item.from === color && (!statedHere || item.owner === "own"));
+    const binding = named.find((item) => item.link === link) ?? named[0];
+    if (!binding) {
+      // The title or body colour the theme picked before gave the words the
+      // master's text style names: Facet's green on a title, which its blue
+      
+      return earlierColor && color === earlierColor && !statedHere && bindings.some((item) => item.owner === "master")
+        ? themeColor
+        : undefined;
+    }
     return binding.owner === "master" && kind ? themeColor ?? binding.to : binding.to;
   };
   const styled = (style: unknown, run = false): Rec | null => {
@@ -405,8 +517,16 @@ export function nativeBlockFollowingTheme<B>(block: B, follow: NativeThemeFollow
     let out: Rec | null = null;
     const color = hex(stated.color);
     const inherited = stated.inheritedKeys;
-    const statedHere = run && Array.isArray(inherited) && !inherited.includes("color");
-    const next = color ? moved(color, statedHere) : undefined;
+    // A run whose size, weight, slant, face and colour are all its own reads
+    
+    // its own in bold italic 14 pt, turned white under a dark variant beside
+    // words the same black that stayed).
+    const statedHere =
+      run &&
+      (Array.isArray(inherited)
+        ? !inherited.includes("color")
+        : ["fontSize", "bold", "italic", "color", "fontFamily"].every((key) => stated[key] !== undefined));
+    const next = color ? moved(color, statedHere, run && typeof stated.href === "string" && stated.href !== "") : undefined;
     if (color && next && next !== color) out = { ...stated, color: next };
     const role = stated.themeFontRole;
     const font =
@@ -475,4 +595,59 @@ export function nativeBlockFollowingTheme<B>(block: B, follow: NativeThemeFollow
     if (changed) out = { ...(out ?? value), paragraphs };
   }
   return (out ?? value) as B;
+}
+
+
+
+
+
+
+
+
+
+
+export function nativeLayoutStyleUnderTheme(
+  layoutStyle: Readonly<Record<string, unknown>>,
+  block: unknown,
+  slide: unknown,
+  theme: DeckTheme | undefined,
+  master: { theme?: unknown; colorSlots?: unknown } | null | undefined,
+): Record<string, unknown> {
+  const value = record(block);
+  const source = record(value?.source);
+  const read = record(record((theme as unknown as Rec | undefined)?.identity)?.source);
+  if (!value || !source) return { ...layoutStyle };
+  // The theme the file was imported with, as the deck's theme names it.
+  const imported = read
+    ? ({ ...record(read.baseTheme), colorSlots: read.colorSlots, identity: { selectionKind: "native", source: read } } as unknown as DeckTheme)
+    : undefined;
+  // A file read before its own theme settings were kept says nothing of its
+  // font: only a theme that states its faces or colours is followed then.
+  let follow = imported
+    ? nativeThemeFollow(imported, theme) ?? (record(read?.baseTheme) ? nativeThemeFontFollow(imported, theme) : null)
+    : null;
+  if (follow) {
+    follow = nativeSlideFontsUnderMaster(
+      nativeSlideSchemeUnderMaster(nativeSlideThemeFollow(follow, slide), master, imported),
+      master,
+    );
+  }
+  const family = record(master?.theme)?.fontFamily;
+  if (!follow?.fonts && typeof family === "string") {
+    const fonts = nativeMasterFontFollow(theme, family)?.fonts ?? null;
+    if (fonts) follow = follow ? { ...follow, fonts } : { colors: new Map(), slots: new Map(), fonts };
+  }
+  if (!follow) return { ...layoutStyle };
+  const { color, fontFamily, themeFontRole } = layoutStyle;
+  const moved = record(
+    nativeBlockFollowingTheme(
+      { type: "text", placeholderType: value.placeholderType, source: { ...source, layoutStyle }, style: { color, fontFamily, themeFontRole } },
+      follow,
+    ).style,
+  );
+  return {
+    ...layoutStyle,
+    ...(color !== undefined ? { color: moved?.color ?? color } : {}),
+    ...(fontFamily !== undefined ? { fontFamily: moved?.fontFamily ?? fontFamily } : {}),
+  };
 }

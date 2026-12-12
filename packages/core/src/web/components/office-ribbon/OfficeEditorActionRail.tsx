@@ -582,7 +582,8 @@ function RailSave({ save }: { save: OfficeRailSave }) {
 function clippingBox(element: HTMLElement): HTMLElement | null {
   for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
     const { overflowX } = window.getComputedStyle(node);
-    if (overflowX !== "visible") return node;
+    // (a browser always computes a keyword; an empty value is a box with no overflow of its own set)
+    if (overflowX && overflowX !== "visible") return node;
   }
   return null;
 }
@@ -601,18 +602,25 @@ function useCrowdedRail(): [(node: HTMLElement | null) => void, boolean] {
     if (!node || typeof ResizeObserver === "undefined") return undefined;
     const box = clippingBox(node);
     if (!box) return undefined;
+    // The box that clips the rail is the rail's own strip (it scrolls sideways), and that strip is only as wide as
+    // what it holds: once the rail is compact it is the compact rail's width, and a window made wider never made
+    
+    // the canvas, then dragged wider, kept AI, Comments, Export behind "⋯"). The way back is measured on the row
+    // the strip stands in, which follows the window: the rail is whole again once that row has grown by what the
+    // rail lacked when it went compact.
+    const row = box.parentElement ?? box;
     const check = () => {
-      const room = box.getBoundingClientRect();
       if (needed.current) {
-        if (room.width >= needed.current) {
+        if (row.getBoundingClientRect().width >= needed.current) {
           needed.current = 0;
           setCrowded(false);
         }
         return;
       }
+      const room = box.getBoundingClientRect();
       const spill = Math.max(node.getBoundingClientRect().right - room.right, node.scrollWidth - node.clientWidth);
       if (spill > 1) {
-        needed.current = room.width + spill + 8;
+        needed.current = row.getBoundingClientRect().width + spill + 8;
         setCrowded(true);
       }
     };
@@ -620,6 +628,7 @@ function useCrowdedRail(): [(node: HTMLElement | null) => void, boolean] {
     const observer = new ResizeObserver(check);
     observer.observe(box);
     observer.observe(node);
+    if (row !== box) observer.observe(row);
     return () => observer.disconnect();
   }, [node]);
   return [setNode, crowded];

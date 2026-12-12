@@ -22,18 +22,23 @@ import {
   officeOutlineWeightWhenShown,
 } from "./office-line-weight";
 import { nativePictureStyle } from "./office-picture-styles/native";
-import { normalizeOfficePictureEffects } from "./office-picture-effects";
+import { normalizeOfficePictureEffects, withOfficePictureEffect } from "./office-picture-effects";
+import { OFFICE_SWITCH_SHADOW, officeShadowFromShapeShadow } from "./office-shape-legacy-effects";
 import { resolveImageEffects } from "./presentation-image-effects";
 import { officeVideoStyle } from "./office-video-styles/catalog";
 import {
+  COLORED_FILL_LINE,
+  officeShapeStyleRecipeSlots,
   officeShapeStyleRecipes,
   type OfficeShapeStyleRecipe,
 } from "./office-shape-style-catalog";
 import { officeShapeStylePresetRecipes } from "./office-shape-style-presets";
 import { presentationShapeCatalogEntry } from "./presentation-shape-catalog";
+import { officeTextPaintWithFontColor, type OfficeTextPaint } from "./office-text-paint";
 import { presentationChangeShapeAutofitFrame } from "./presentation-change-shape-fit";
 import { officeDefaultShapeNameAfterChange } from "./office-shape-default-names";
-import { presentationThemeGridColors } from "./presentation-theme-color-binding";
+import { presentationThemeGridColors, type PresentationThemeColorRefs } from "./presentation-theme-color-binding";
+import type { OfficeThemeColorRef, OfficeThemeGridSlot } from "./office-theme-color-grid";
 import {
   DEFAULT_SHAPE_STROKE,
   isLineCalloutShapeKind,
@@ -192,6 +197,27 @@ export function presentationShapeStyleRecipes(
   ];
 }
 
+/**
+ * The theme colours a Shape Style paints a shape's (a text frame's) fill and
+ * line in: its column's accent, Colored Fill's line that accent shaded. Its
+ * Light 1 and Dark 1 (a white line, the black column) are named by none: the
+ * styles state `lt1` / `dk1`, which no colour map turns over, where the page's
+ * `bg1` / `tx1` would turn a white line black under a dark variant. The
+ * import leaves those of a file's own styles unbound the same way
+ * (`native_shape_theme_paint._style_ref_steps`).
+ */
+export function presentationShapeStyleThemeRefs(recipe: OfficeShapeStyleRecipe): PresentationThemeColorRefs {
+  const slots = officeShapeStyleRecipeSlots(recipe);
+  const accent = (slot: string | undefined) => (slot?.startsWith("accent") ? (slot as OfficeThemeGridSlot) : null);
+  const fill = accent(slots.fill);
+  const line = accent(slots.stroke);
+  const stroke: OfficeThemeColorRef | null = line && {
+    slot: line,
+    ...(recipe.row === "outlined-fill" ? { transforms: COLORED_FILL_LINE as OfficeThemeColorRef["transforms"] } : {}),
+  };
+  return { ...(fill ? { fill: { slot: fill } } : {}), ...(stroke ? { stroke, outlineColor: stroke } : {}) };
+}
+
 function presentationThemeShapeStyleRecipes(
   theme: DeckTheme | null | undefined,
 ) {
@@ -300,10 +326,13 @@ function presentationDefaultNameAfterShapeChange(
 
 
 
+
+
 export function presentationRunTakesShapeStyleColor(
   style: RunStyle | undefined,
   block: { readonly source?: unknown; readonly style?: { readonly color?: string } },
 ): boolean {
+  if (paintStatesWordsColor(style?.textPaint ?? (block as { textPaint?: unknown }).textPaint)) return false;
   if (!style?.color) return true;
   if (style.inheritedKeys?.includes("color")) return !style.colorFromList;
   if (style.recipeColor) return true;
@@ -311,9 +340,21 @@ export function presentationRunTakesShapeStyleColor(
   return !native && style.color === block.style?.color;
 }
 
-/** Whether the box's own colour (the default of its words) takes the style's: not where a list style states its first level's colour. */
+
+
+function paintStatesWordsColor(paint: unknown): boolean {
+  if (!paint || typeof paint !== "object") return false;
+  const { fill, stated } = paint as { fill?: unknown; stated?: { inheritedFill?: unknown } };
+  return typeof fill === "string" && fill !== "none" && !stated?.inheritedFill;
+}
+
+/** Whether the box's own colour (the default of its words) takes the style's: not where a list style states its first
+ * level's colour, nor where its paint does. */
 function boxTakesShapeStyleColor(block: unknown): boolean {
-  return !presentationLevelStylesOf(block)?.[0]?.colorFromList;
+  return (
+    !presentationLevelStylesOf(block)?.[0]?.colorFromList &&
+    !paintStatesWordsColor((block as { textPaint?: unknown } | null | undefined)?.textPaint)
+  );
 }
 
 /** `runs` with the style's colour on each run it replaces, marked as the style's. */
@@ -329,8 +370,16 @@ function runsWithShapeStyleColor<R extends { style?: RunStyle }>(
   );
 }
 
+/** The text paint the words go on wearing in the style's colour, where theirs was inherited: it draws its own `fill`, so left as it was the page
+ * went on in the old colour over words the file holds in the new. */
+function paintInShapeStyleColor(paint: OfficeTextPaint | undefined, color: string | undefined): { textPaint?: OfficeTextPaint } {
+  if (!paint || !color || paintStatesWordsColor(paint)) return {};
+  const textPaint = officeTextPaintWithFontColor(paint, color, { keepBare: true, keepFillOpacity: true });
+  return textPaint ? { textPaint } : {};
+}
+
 function withShapeStyleColor(style: RunStyle | undefined, color: string | undefined): RunStyle {
-  const next: Record<string, unknown> = { ...(style ?? {}) };
+  const next: Record<string, unknown> = { ...(style ?? {}), ...paintInShapeStyleColor(style?.textPaint, color) };
   if (color) {
     next.color = color;
     next.recipeColor = true;
@@ -341,6 +390,40 @@ function withShapeStyleColor(style: RunStyle | undefined, color: string | undefi
   delete next.colorFromList;
   // The colour is the run's now (written on it), no longer its level's.
   return withChangedLevelKeysOwn(style, next) as RunStyle;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+function styleEffects(
+  block: { readonly shapeEffects?: unknown },
+  recipe: Pick<OfficeShapeStyleRecipe, "shadow" | "shapeShadow">,
+): Pick<PresentationShapeBlock, "shapeEffects" | "shadow" | "shapeShadow" | "effect"> | null {
+  if (!normalizeOfficePictureEffects(block.shapeEffects)) return null;
+  const shadow = recipe.shapeShadow ? officeShadowFromShapeShadow(recipe.shapeShadow) : recipe.shadow ? OFFICE_SWITCH_SHADOW : null;
+  return {
+    shapeEffects: withOfficePictureEffect(undefined, "shadow", shadow, false),
+    shadow: undefined,
+    shapeShadow: undefined,
+    effect: undefined,
+  };
+}
+
+/** Whether the block's effects are the style's, as `styleEffects` writes them; a block without combinable ones is asked by its own fields. */
+function wearsStyleEffects(
+  block: { readonly shapeEffects?: unknown },
+  recipe: Pick<OfficeShapeStyleRecipe, "shadow" | "shapeShadow">,
+): boolean | null {
+  const styled = styleEffects(block, recipe);
+  return styled && JSON.stringify(styled.shapeEffects) === JSON.stringify(normalizeOfficePictureEffects(block.shapeEffects) ?? undefined);
 }
 
 /** Preserve each object's text and formatting except the style's text colour. */
@@ -363,8 +446,14 @@ export function presentationShapeStylePatch(
     strokeGradientAngle: undefined,
     strokeWidth: recipe.strokeWidth,
     strokeStyle: "solid",
+    // An imported line's exact dash (System Dash, Long Dash) goes with the
+    // line it was on: left, the style's solid line was drawn and saved dashed.
+    outlineDash: undefined,
     shadow: recipe.shadow || undefined,
     style: boxTakesShapeStyleColor(block) ? { ...block.style, color: recipe.textColor } : block.style,
+    effect: undefined,
+    ...styleEffects(block, recipe),
+    ...paintInShapeStyleColor((block as { textPaint?: OfficeTextPaint }).textPaint, recipe.textColor),
     ...(block.runs ? { runs: runsWithShapeStyleColor(block.runs, block, recipe.textColor) } : {}),
   };
 }
@@ -455,6 +544,25 @@ export function presentationTextFrameToShapeBlock(
   }
   next.type = "shape";
   next.shape = kind;
+  // A one-row box says its row's line receipts on the block (readings row
+  // 1009); a shape's label is drawn from `source`'s and holds none there, so
+  // left on it they read back as a setting the file lost.
+  delete next.nativeKerning;
+  delete next.nativeEastAsianLines;
+  // What a text box draws where it states nothing is not what a shape does:
+  // no outline (a shape's default is blue), words from the left and the top
+  // (a shape's are centred both ways). Change Shape keeps them, as the file
+  
+  // outlined and centred over a file that was neither).
+  if (next.stroke === undefined) next.stroke = "none";
+  if (!(block as { placeholderType?: unknown }).placeholderType) {
+    const style = (next.style && typeof next.style === "object" ? next.style : {}) as Record<string, unknown>;
+    next.style = {
+      ...style,
+      ...(style.align === undefined && next.align === undefined ? { align: "left" } : {}),
+      ...(style.verticalAlign === undefined && next.verticalAlign === undefined ? { verticalAlign: "top" } : {}),
+    };
+  }
   // A box that resizes to its words takes the height the new geometry's text
   // rectangle needs for them, as PowerPoint's Change Shape does (its width,
   // top edge, `txBox` and `bodyPr` stay).
@@ -567,12 +675,20 @@ export function presentationTextFrameWithStyle(
   for (const key of TEXTBOX_FILL_KEYS) {
     if (!(ownLine && TEXTBOX_OUTLINE_KEYS.has(key))) delete base[key];
   }
-  return presentationBlockWithMaterializedPlaceholder({
+  const styled = {
     ...base,
     ...paint,
     style: boxTakesShapeStyleColor(block) ? { ...block.style, color: recipe.textColor } : block.style,
+    ...paintInShapeStyleColor((block as { textPaint?: OfficeTextPaint }).textPaint, recipe.textColor),
     ...textFrameRunsRecoloured(block, recipe.textColor),
-  } as unknown as PresentationTextBlock);
+  } as unknown as PresentationTextBlock;
+  const effects = styleEffects(block, recipe);
+  if (effects) {
+    delete styled.shadow;
+    if (effects.shapeEffects) styled.shapeEffects = effects.shapeEffects;
+    else delete styled.shapeEffects;
+  }
+  return presentationBlockWithMaterializedPlaceholder(styled);
 }
 
 /** Whether the gallery should show `recipe` as this text frame's current row. */
@@ -582,8 +698,10 @@ export function presentationTextFrameMatchesStyle(
 ): boolean {
   const written = presentationTextFrameStyleFill(recipe);
   const current = persistedTextBoxFill(block);
-  const sameBox = TEXTBOX_FILL_KEYS.every(
+  const ownEffects = wearsStyleEffects(block, recipe);
+  const sameBox = ownEffects !== false && TEXTBOX_FILL_KEYS.every(
     (key) =>
+      (key === "shadow" && ownEffects) ||
       (current as Record<string, unknown>)[key] ===
       (written as Record<string, unknown>)[key],
   );
@@ -893,13 +1011,13 @@ export function presentationShapeMatchesStyle(
     block.fill === recipe.fill &&
     (block.fillTransparency ?? undefined) === recipe.fillTransparency &&
     JSON.stringify(block.fillGradient)===JSON.stringify(recipe.fillGradient) &&
-    JSON.stringify(block.shapeShadow)===JSON.stringify(recipe.shapeShadow) &&
+    (wearsStyleEffects(block, recipe) ??
+      (!block.effect && JSON.stringify(block.shapeShadow) === JSON.stringify(recipe.shapeShadow) && Boolean(block.shadow) === recipe.shadow)) &&
     (block.fillTo ?? undefined) === recipe.fillTo &&
     (block.gradientAngle ?? undefined) === recipe.gradientAngle &&
     block.stroke === recipe.stroke &&
     (recipe.stroke === "none" ||
       Math.abs((block.strokeWidth ?? 2) - recipe.strokeWidth) < 0.01) &&
-    Boolean(block.shadow) === recipe.shadow &&
     (block.runs?.length
       ? block.runs
           .filter((run) => presentationRunTakesShapeStyleColor(run.style, block) || run.style?.recipeColor)

@@ -179,6 +179,26 @@ export function buildRibbonExportMenu(ctl: BuildRibbonExportMenuCtl) {
               badge="ODP"
             />
           </DropdownMenuItem>
+          {/* OpenDocument Drawing: each slide a drawing page (Impress's Save As "ODF Drawing"); what an .odg opened as a deck is saved back as. */}
+          <DropdownMenuItem
+            className="docs-cupertino-menu__rich-item"
+            disabled={serverExporting}
+            aria-label="ODG"
+            onSelect={() => void runServerExport("odg")}
+            data-testid="presentation-export-odg"
+          >
+            <RibbonMenuRichRow
+              fileType="slides"
+              hoverScene
+              title={t("presentation.exportMenu.odgTitle")}
+              detail={
+                serverExporting
+                  ? t("presentation.exportMenu.exporting")
+                  : t("presentation.exportMenu.odgDetail")
+              }
+              badge="ODG"
+            />
+          </DropdownMenuItem>
           <DropdownMenuItem
             className="docs-cupertino-menu__rich-item"
             disabled={serverExporting}

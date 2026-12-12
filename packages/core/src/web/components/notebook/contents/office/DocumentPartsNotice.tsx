@@ -10,6 +10,7 @@ import { memo } from "react";
 import { useTranslations } from "../../../../../host/next-intl";
 
 import type { DocumentPartsState } from "../../../../lib/document-page-parts";
+import { useStoredOriginalDownload } from "./OriginalFileCard";
 
 /**
  * A Word document held as parts (lib/document-page-parts). Read-only (the
@@ -21,15 +22,22 @@ import type { DocumentPartsState } from "../../../../lib/document-page-parts";
  * there to copy from, and offers the reopening that repairs it.
  */
 export const DocumentPartsNotice = memo(function DocumentPartsNotice({
+  pageId,
   state,
   writable,
   onDismissRefused,
 }: {
+  pageId?: string;
   state: DocumentPartsState;
   writable: boolean;
   onDismissRefused?: () => void;
 }) {
   const t = useTranslations("console-notebooks");
+  // The rest could not be read: the original the import read is kept whole,
+  
+  
+  const failedOriginal = state.importing === "failed" && !state.blocked && !state.retrying ? state.importOriginal ?? null : null;
+  const { downloading, download } = useStoredOriginalDownload(pageId, failedOriginal);
   // Not writable here is the page's access (a reader's role, or access not
   // known yet while it loads), never the document's size: the page chrome
   // says so. "Too large to edit" was shown in that wait and read as a
@@ -44,7 +52,7 @@ export const DocumentPartsNotice = memo(function DocumentPartsNotice({
       : state.retrying
         ? t("oversizedImport.partsRetrying")
         : state.importing === "failed"
-          ? t("oversizedImport.partsImportFailed")
+          ? t(state.importRefused ? "oversizedImport.partsImportRefused" : "oversizedImport.partsImportFailed")
           : state.importing === "pending"
             ? t("oversizedImport.partsImporting")
             : null;
@@ -99,6 +107,19 @@ export const DocumentPartsNotice = memo(function DocumentPartsNotice({
           onClick={() => reloadPage("document_parts_notice")}
         >
           {t("oversizedImport.partsReopen")}
+        </button>
+      ) : null}
+      {failedOriginal ? (
+        <button
+          type="button"
+          className="note-editor-parts-notice__action"
+          data-testid="note-editor-parts-download-original"
+          // Reading the original changes nothing: the read-only shield lets it through.
+          data-collaboration-readonly-allowed="true"
+          disabled={downloading}
+          onClick={() => void download()}
+        >
+          {downloading ? t("oversizedImport.downloading") : t("oversizedImport.download")}
         </button>
       ) : null}
     </div>

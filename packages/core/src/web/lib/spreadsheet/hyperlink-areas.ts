@@ -526,6 +526,57 @@ export function clearedCellsWithAreaLinksKept<C extends LaidCells>(
   return (next ?? cells) as C;
 }
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+export function sheetWithLaidAreaLinksKeptUnderPaste<S extends object>(
+  before: S,
+  after: S,
+  range: Rect,
+  gone: ReadonlySet<number> | null,
+): S {
+  const was = (before as { cells?: LaidCells }).cells;
+  if (!gone || !was || (range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) > 4_096) return after;
+  const cells = (after as { cells?: LaidCells }).cells ?? {};
+  let next: Record<string, object | undefined> | null = null;
+  for (let row = range.r1; row <= range.r2; row += 1) {
+    for (let col = range.c1; col <= range.c2; col += 1) {
+      const key = `${row}:${col}`;
+      const held = was[key] as LaidLinkCell | undefined;
+      if (!held || held.hyperlinkInArea !== true) continue;
+      const rank = held.hyperlinkRank;
+      if (typeof rank !== "number" || !Number.isInteger(rank) || gone.has(rank)) continue;
+      const now = cells[key] as LaidLinkCell | undefined;
+      // A link the paste brought is the cell's own now (XC-206 C 10 is its own rule).
+      if (now && (now.hyperlink || now.inertHyperlink)) continue;
+      const plain: Record<string, unknown> = { ...(now ?? { value: "", kind: "text" }) };
+      // The written cell may still hold the place of a link it no longer names.
+      for (const name of LAID_LINK_KEYS) delete plain[name];
+      next ??= { ...cells };
+      next[key] = {
+        ...plain,
+        ...(held.hyperlink ? { hyperlink: held.hyperlink } : {}),
+        ...(!held.hyperlink && held.inertHyperlink ? { inertHyperlink: held.inertHyperlink } : {}),
+        ...(held.hyperlinkTooltip ? { hyperlinkTooltip: held.hyperlinkTooltip } : {}),
+        ...(held.hyperlinkDisplay ? { hyperlinkDisplay: held.hyperlinkDisplay } : {}),
+        hyperlinkRank: rank,
+        hyperlinkInArea: true,
+      };
+    }
+  }
+  return next ? ({ ...after, cells: next } as S) : after;
+}
+
 function sameFields(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => Object.is(a[key], b[key]));

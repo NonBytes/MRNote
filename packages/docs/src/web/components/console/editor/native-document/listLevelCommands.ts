@@ -55,9 +55,10 @@ import type { EditorState, Selection, Transaction } from "@tiptap/pm/state";
 import { canJoin, liftTarget, ReplaceAroundStep } from "@tiptap/pm/transform";
 
 import { readDocumentNumberingMarkerFact } from "@mrnote/core/web/components/console/editor/native-document/documentNumberingLayout.ts";
-import { explicitOrderedListLevel } from "@mrnote/core/web/components/console/editor/native-document/listDefinitionMarkers.ts";
+import { explicitOrderedListLevel, ownBulletListDefinition } from "@mrnote/core/web/components/console/editor/native-document/listDefinitionMarkers.ts";
 import { normalizeListDefinition, type ListDefinition } from "@mrnote/core/web/components/console/editor/native-document/listLevelDefinition.ts";
 import { indentWholeList } from "./listWholeIndent";
+import { indentSingleLevelItems } from "./singleLevelListIndent";
 import { DEFAULT_LIST_STYLE, normalizeListStyleType } from "@mrnote/core/web/components/console/editor/native-document/listNumbering.ts";
 
 /**
@@ -81,14 +82,16 @@ export function nextLevelListAttrs(
  * it: a list with a definition of its own is a numbering's root (at its
  * stated level, or one below the list it sits in); an ordered or bullet list
  * nested item by item under it is that numbering one level further down.
- * Null outside a defined numbering. PURE.
+ * `rootDepth` is the depth of that numbering's root list (the list stating
+ * the definition). Null outside a defined numbering. PURE.
  */
 export function definedListLevelAt(
   $pos: ResolvedPos,
   depth: number,
-): { definition: ListDefinition; level: number } | null {
+): { definition: ListDefinition; level: number; rootDepth: number } | null {
   let definition: ListDefinition | null = null;
   let level = -1;
+  let rootDepth = -1;
   for (let d = 1; d <= depth; d += 1) {
     const node = $pos.node(d);
     const name = node.type.name;
@@ -102,14 +105,21 @@ export function definedListLevelAt(
       definition = null;
       level = -1;
     }
+    // A bullet list stating its numbering (reading 572) is its root too:
+    // Increase Indent there takes the definition's next level, a number
+    // level an ordered list (Word: "a." under the bullet, R567-D47).
+    const ownBullets = name === "bulletList" ? ownBulletListDefinition(node) : null;
     const own =
-      name === "orderedList" ? normalizeListDefinition(node.attrs.listDefinition) : null;
-    if (own) definition = own;
+      name === "orderedList" ? normalizeListDefinition(node.attrs.listDefinition) : ownBullets;
+    if (own) {
+      definition = own;
+      rootDepth = d;
+    }
     level =
-      (name === "orderedList" ? explicitOrderedListLevel(node) : null) ??
+      (name === "orderedList" || ownBullets ? explicitOrderedListLevel(node) : null) ??
       (level >= 0 ? level + 1 : 0);
   }
-  return definition ? { definition, level: Math.min(level, 8) } : null;
+  return definition ? { definition, level: Math.min(level, 8), rootDepth } : null;
 }
 
 /**
@@ -438,6 +448,10 @@ function listTab(editor: Editor, shift: boolean): boolean {
       return true;
     });
   }
+  // A singleLevel numbering has no level below its first: Word indents the
+  // item's paragraph instead (reading 587, singleLevelListIndent).
+  if (editor.commands.command(({ state, tr }) => indentSingleLevelItems(state, tr, shift ? -1 : 1)))
+    return true;
   // The first item of a numbered list has no item to go under: the whole
   // list moves, as Increase / Decrease Indent does there (listWholeIndent).
   if (editor.commands.command(({ state, tr }) => indentWholeList(state, tr, shift ? -1 : 1)))

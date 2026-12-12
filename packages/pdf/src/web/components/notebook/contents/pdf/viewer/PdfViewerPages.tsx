@@ -90,6 +90,7 @@ import {
 } from "@mrnote/core/web/lib/pdf/redaction.ts";
 import {
   normalizeShapeDrag,
+  PDF_SHAPE_MIN_WIDTH,
   shapeBox,
   shapeLineDashPattern,
   type ShapeKind,
@@ -164,9 +165,11 @@ import {
   cleanupPdfPageAfter,
 } from "../../../../../lib/pdf/render-lifecycle";
 import { PdfDecorationOverlay } from "../PdfDecorationDialog";
+import { pdfPaintedHighlightIds } from "../../../../../lib/pdf/painted-markups";
 import {
   highlightQuadLayout,
   highlightMarkupRectStyle,
+  pdfHighlightShownColor,
 } from "@mrnote/core/web/lib/pdf/highlight-markup.ts";
 import { pdfHighlightWashAttributes } from "../../../../../lib/pdf/draft-highlight-tint";
 import {
@@ -252,13 +255,21 @@ function filterAuthoredTextBoxViewOverlays<T extends { readonly id: string }>(
   return kept.length === overlays.length ? overlays : kept;
 }
 
+/** About how wide a stamp's words are, in ems: a Han or kana character is
+ * one, a capital or a figure about two thirds. */
+function pdfStampTextEms(text: string): number {
+  let ems = 0;
+  for (const character of text) ems += /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(character) ? 1 : 0.66;
+  return ems;
+}
+
 /** How a reader stroke is painted on its page (the wet layer paints it the same, lib/office-wet-ink-layer). */
 /**
  * A stamp's face: its picture, or its preset label in a coloured frame (a
  * plain text node, never innerHTML; the colour from the static palette).
  * Drawn twice: on the stamp layer as its paint, and in the click target in
  * the page's annotation stack (`hitCopy`), where it is laid out but not
- * shown -- the target is as big as the stamp and holds its delete button.
+ * shown -- the target is as big as the stamp.
  */
 function pdfStampContent(
   stamp: StampAnnotation,
@@ -279,27 +290,34 @@ function pdfStampContent(
       style={hidden}
     />
   ) : (
+    // Sized by the stamp itself, as the file's own drawing of it is
+    // (_managed_stamp_raster: 720 x 240, the words as large as fit): sized
+    // by the window's height, they ran out of the frame -- "PROV" for
+    
     <span
       data-testid={hitCopy ? "pdf-stamp-text" : undefined}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        boxSizing: "border-box",
-        width: "100%",
-        height: "100%",
-        overflow: "hidden",
-        whiteSpace: "nowrap",
-        fontWeight: 700,
-        fontFamily: '"Helvetica Neue", Arial, sans-serif',
-        fontSize: "clamp(9px, 3vh, 32px)",
-        color,
-        border: `2px solid ${color}`,
-        borderRadius: 6,
-        ...hidden,
-      }}
+      style={{ display: "block", width: "100%", height: "100%", containerType: "size", ...hidden }}
     >
-      {text}
+      <span
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          boxSizing: "border-box",
+          width: "100%",
+          height: "100%",
+          overflow: "hidden",
+          whiteSpace: "nowrap",
+          lineHeight: 1,
+          fontFamily: '"Noto Sans SC", "PingFang SC", "Helvetica Neue", Arial, sans-serif',
+          fontSize: `min(62cqh, ${(88 / Math.max(1, pdfStampTextEms(text))).toFixed(2)}cqw)`,
+          color,
+          border: `max(1px, 1.67cqw) solid ${color}`,
+          borderRadius: "3.3cqw",
+        }}
+      >
+        {text}
+      </span>
     </span>
   );
 }
@@ -528,6 +546,24 @@ export interface PdfViewerPagesModel {
   managedTextMarkupAppearanceReady: boolean;
   dataItemId: string | undefined;
   documentDecorationsNativeAppearanceReady: boolean;
+  /** Pages whose drawing carries the decorations MRNote wrote into the file:
+   * no overlay is drawn over them. */
+  pagesDrawingDecorations?: ReadonlySet<number>;
+  /** Where each page as drawn holds the tables, charts and SmartArt made
+   * here (no entry: not read). */
+  /** Objects being deleted (`stamp:<id>` and the like): off the page now. */
+  leavingAnnotations?: ReadonlySet<string>;
+  drawnObjectsByPage?: ReadonlyMap<number, import("../../../../../lib/pdf/managed-object-page-frame").PdfPageObjectDrawing>;
+  /** Draws a page without the objects of a layer at these frames. */
+  omitDrawnObjects?: (pageNumber: number, layer: "chart" | "table",
+    frames: readonly import("../../../../../lib/pdf/managed-object-page-frame").ManagedObjectPageFrame[]) => void;
+  /** The decorations changed and the document shown does not hold them yet:
+   * pages are drawn without theirs, and the overlay draws the new ones. */
+  decorationsAhead?: boolean;
+  /** The shape being drawn is an area highlight. */
+  areaHighlightActive?: boolean;
+  /** The text markups each page's canvas draws (page percent). */
+  paintedMarkupsByPage?: ReadonlyMap<number, readonly import("../../../../../lib/pdf/painted-markups").PdfPaintedBox[]>;
   onNativeFileAttachmentMove: ((id: string, point: { x: number; y: number; }) => Promise<void>) | undefined;
   onNativeFileAttachmentDelete: ((id: string) => Promise<void>) | undefined;
   nativeFileAttachmentBusy: boolean;
@@ -1288,11 +1324,16 @@ export function PdfReaderTextBoxLayer({
   );
   const handleEditBox = useCallback(
     (edit: PdfTextBoxEdit, options?: PdfTextBoxEditEmitOptions) => {
-      // A new box's first words (not an input method's composition, which
-      // goes on in the box): the host may hand the box over to the native
-      // editor now, once this key has settled in it.
-      if (edit.created && !edit.deleted && !options?.transient && (edit.text ?? "").trim() &&
-        !(before(edit.id)?.text ?? "").trim() && authoring.onCreatedBoxFirstText) {
+      // A new box's words (not an input method's composition, which goes on
+      // in the box): the host may hand the box over to the native editor
+      // now, once this key has settled in it. Asked at every later key of a
+      // one-row box too: one the host could not take at its first words (a
+      // write of the PDF still finishing, the editor not ready yet) stayed
+      // in the box's own editor until it was left, typed and formatted with
+      // the other engine. The host hands a box over once.
+      const typed = edit.text ?? "";
+      if (edit.created && !edit.deleted && !options?.transient && typed.trim() && authoring.onCreatedBoxFirstText &&
+        (!(before(edit.id)?.text ?? "").trim() || (!typed.includes("\n") && before(edit.id)?.text !== typed))) {
         const firstText = authoring.onCreatedBoxFirstText;
         window.setTimeout(() => firstText(edit.id), 0);
       }
@@ -1521,7 +1562,10 @@ export function PdfReaderTextBoxLayer({
         onCreatedBoxCommit={handleCreatedBoxCommit}
         onSelectionChange={handleSelectionChange}
         contextCommand={authoring.contextCommand ?? null}
-        showDeleteButton
+        // A host with the text ribbon (文字编辑) deletes a box from it, as it
+        // deletes the page's own text (删除这段文字): the box carries no
+        // button of its own there, so a made box and a line look alike.
+        showDeleteButton={!authoring.contextRibbon}
         disabled={!writable}
         focusBoxRequest={focusBoxRequest}
       />
@@ -1529,10 +1573,79 @@ export function PdfReaderTextBoxLayer({
   );
 }
 
+/**
+ * A click on highlighted words is the highlight's, as WPS and Acrobat have
+ * it: the words lie over it, and took every click on it. Not a click that
+ * ends a selection, one in Edit Content, or the first of a double-click
+ * (which picks a word).
+ */
+function openMarkupUnderText(event: ReactMouseEvent<HTMLElement>): void {
+  const target = event.target as Element | null;
+  if (event.detail !== 1 || event.button !== 0 || !target?.closest?.(".pdf-viewer__text-layer")) return;
+  if (target.closest('[data-pdf-content-edit-mode="active"]')) return;
+  const selection = document.getSelection();
+  if (selection && !selection.isCollapsed) return;
+  const markup = (document.elementsFromPoint?.(event.clientX, event.clientY) ?? []).find((node): node is HTMLElement =>
+    node instanceof HTMLElement && node.matches(".pdf-viewer__highlight-rect, .pdf-viewer__native-text-markup-target") &&
+    getComputedStyle(node).pointerEvents !== "none");
+  if (!markup) return;
+  const again = () => { window.clearTimeout(timer); };
+  const timer = window.setTimeout(() => {
+    window.removeEventListener("pointerdown", again, true);
+    if (markup.isConnected) markup.click();
+  }, 260);
+  window.addEventListener("pointerdown", again, { capture: true, once: true });
+}
+
+/** What an object's own paint says of itself (lib/pdf/painted-markups). */
+function pdfOwnPaint(kind: "shape" | "stamp", box: { x: number; y: number; width: number; height: number }): string {
+  return `${kind} ${box.x},${box.y},${box.width},${box.height}`;
+}
+
+
+
+
+
+function inkSelectionRect(
+  points: readonly { readonly x: number; readonly y: number }[],
+  page: { readonly width: number; readonly height: number },
+): ReactNode {
+  if (points.length === 0) return null;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const padX = page.width > 0 ? (4 / page.width) * 100 : 0.6;
+  const padY = page.height > 0 ? (4 / page.height) * 100 : 0.5;
+  const left = Math.min(...xs) - padX;
+  const top = Math.min(...ys) - padY;
+  return (
+    <rect
+      className="pdf-viewer__ink-selection"
+      data-testid="pdf-ink-selection"
+      aria-hidden="true"
+      x={left}
+      y={top}
+      width={Math.max(...xs) + padX - left}
+      height={Math.max(...ys) + padY - top}
+      vectorEffect="non-scaling-stroke"
+    />
+  );
+}
+
+/** The objects of a page that are not being deleted (`leavingAnnotations`). */
+function withoutLeaving<T extends { readonly id: string }>(
+  kind: "highlight" | "ink" | "shape" | "signature" | "stamp",
+  objects: T[],
+  leaving: ReadonlySet<string> | undefined,
+): T[] {
+  return leaving?.size && objects.some((object) => leaving.has(`${kind}:${object.id}`))
+    ? objects.filter((object) => !leaving.has(`${kind}:${object.id}`)) : objects;
+}
+
 export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) {
   // Each page's annotation stack, worked out again only when what it reads
   // changes (a page of hundreds of shapes is re-rendered on every pointer
   // move of a drag; the order is not).
+  const leftPlacedRef = useRef<{ id: string; page: number; x: number; y: number; width: number; height: number; until: number }[]>([]);
   const annotationStackRanksCacheRef = useRef(
     new Map<number, Readonly<{ inputs: readonly unknown[]; ranks: ReadonlyMap<string, number> }>>(),
   );
@@ -1561,6 +1674,13 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
     managedTextMarkupAppearanceReady,
     dataItemId,
     documentDecorationsNativeAppearanceReady,
+    pagesDrawingDecorations,
+    drawnObjectsByPage,
+    omitDrawnObjects,
+    decorationsAhead,
+    areaHighlightActive,
+    paintedMarkupsByPage,
+    leavingAnnotations,
     onNativeFileAttachmentMove,
     onNativeFileAttachmentDelete,
     nativeFileAttachmentBusy,
@@ -2588,8 +2708,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
               lightPageElement(page, itemIndex, viewMode === "single" && itemIndex + 1 !== currentVisibleOrdinal),
             ];
           }
-          const pageHighlights =
-            highlightsByPage.get(page.pageNumber) ?? EMPTY_HIGHLIGHTS;
+          const pageHighlights = withoutLeaving("highlight", highlightsByPage.get(page.pageNumber) ?? EMPTY_HIGHLIGHTS, leavingAnnotations);
           const pageNativeSourceTextMarkups =
             renderedNativeSourceTextMarkups.get(page.pageNumber) ??
             EMPTY_RENDERED_NATIVE_TEXT_MARKUPS;
@@ -2597,7 +2716,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
             renderedNativeSourceTextNotes.get(page.pageNumber) ??
             EMPTY_RENDERED_NATIVE_TEXT_NOTES;
           const pageNotes = notesByPage.get(page.pageNumber) ?? EMPTY_NOTES;
-          const pageInks = inksByPage.get(page.pageNumber) ?? EMPTY_INKS;
+          const pageInks = withoutLeaving("ink", inksByPage.get(page.pageNumber) ?? EMPTY_INKS, leavingAnnotations);
           const pageNativeInkStrokes =
             nativeInkStrokesByPage.get(page.pageNumber) ??
             EMPTY_NATIVE_INK_STROKES;
@@ -2657,17 +2776,37 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
             activeNoteId != null
               ? (pageNotes.find((n) => n.id === activeNoteId) ?? null)
               : null;
-          const pageSignatures =
-            signaturesByPage.get(page.pageNumber) ?? EMPTY_SIGNATURES;
+          const pageSignatures = withoutLeaving("signature",
+            signaturesByPage.get(page.pageNumber) ?? EMPTY_SIGNATURES, leavingAnnotations);
           const pagePendingSignature =
             pendingSignature && pendingSignature.page === page.pageNumber
               ? pendingSignature
               : null;
-          const pageStamps =
-            stampsByPage.get(page.pageNumber) ?? EMPTY_STAMPS;
-          const pageNativeSourceStamps =
+          const paintedHighlightIds = pdfPaintedHighlightIds(pageHighlights,
+            paintedMarkupsByPage?.get(page.pageNumber) ?? []);
+          const pageStamps = withoutLeaving("stamp",
+            stampsByPage.get(page.pageNumber) ?? EMPTY_STAMPS, leavingAnnotations);
+          // One being deleted is no longer the reader's while the file still
+          // holds it: it is not one the file brought either (its target
+          // stood there as an empty dashed box).
+          const leavingPlaced = leavingAnnotations?.size ? [
+            ...(signaturesByPage.get(page.pageNumber) ?? EMPTY_SIGNATURES).filter((entry) => leavingAnnotations.has(`signature:${entry.id}`)),
+            ...(stampsByPage.get(page.pageNumber) ?? EMPTY_STAMPS).filter((entry) => leavingAnnotations.has(`stamp:${entry.id}`)),
+          ] : [];
+          const allNativeSourceStamps =
             nativeSourceStampsByPage.get(page.pageNumber) ??
             EMPTY_NATIVE_SOURCE_STAMPS;
+          // (Deleted, until the document that does not hold it is shown.)
+          const leftAt = Date.now();
+          for (const entry of leavingPlaced) {
+            leftPlacedRef.current = [...leftPlacedRef.current.filter((left) => left.until > leftAt && left.id !== entry.id),
+              { id: entry.id, page: page.pageNumber, x: entry.x, y: entry.y, width: entry.width, height: entry.height, until: leftAt + 8_000 }];
+          }
+          const leftPlaced = leftPlacedRef.current.filter((left) => left.page === page.pageNumber && left.until > leftAt);
+          const pageNativeSourceStamps = leftPlaced.length === 0 ? allNativeSourceStamps
+            : allNativeSourceStamps.filter((stamp) => !leftPlaced.some((entry) =>
+              Math.abs(entry.x - stamp.x) < 1.5 && Math.abs(entry.y - stamp.y) < 1.5 &&
+              Math.abs(entry.width - stamp.width) < 2 && Math.abs(entry.height - stamp.height) < 2));
           const pageNativeSourceFreeTexts =
             nativeSourceFreeTextsByPage.get(page.pageNumber) ??
             EMPTY_NATIVE_SOURCE_FREE_TEXTS;
@@ -2683,11 +2822,16 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   drawingRedaction.current,
                 )
               : null;
-          const pageShapes =
-            shapesByPage.get(page.pageNumber) ?? EMPTY_SHAPES;
+          const pageShapes = withoutLeaving("shape",
+            shapesByPage.get(page.pageNumber) ?? EMPTY_SHAPES, leavingAnnotations);
           const pageNativeSourceShapes =
             nativeSourceShapesByPage.get(page.pageNumber) ??
             EMPTY_NATIVE_SOURCE_SHAPES;
+          const shapePage = { minPoints: Math.min(page.width, page.height), scale };
+          const pagePainted = paintedMarkupsByPage?.get(page.pageNumber) ?? [];
+          const paintedShapeIds = pdfPaintedHighlightIds(pageShapes.map((shape) => ({ id: shape.id, rects: [shapeBox(shape)] })), pagePainted, "shape");
+          const paintedStampIds = pdfPaintedHighlightIds([...pageStamps, ...pageSignatures].map((entry) => ({
+            id: entry.id, rects: [{ x: entry.x, y: entry.y, width: entry.width, height: entry.height }] })), pagePainted, "stamp");
           // A tool that places by clicking the page (note, attachment,
           // signature, stamp) owns every click on it, inside an existing
           // shape too: the shape's hit box must not turn "add a note
@@ -4004,6 +4148,8 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
               }}
               onClick={(e) => {
                 if (!pageKeepsRecords) return;
+                if (!drawMode && !shapeMode && !placementToolArmed && !measureMode && !linkMode &&
+                  !snapshotMode && !redactMode && !eraseTool.armed) openMarkupUnderText(e);
                 handlePagePlaceNote(page.pageNumber, e);
                 handlePagePlaceAttachment(page.pageNumber, e);
                 handlePagePlaceSignature(page.pageNumber, e);
@@ -4207,7 +4353,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                 displayedPageWidth,
                 displayedPageHeight,
               ) ?? null}
-              {!documentDecorationsNativeAppearanceReady ? (
+              {(!documentDecorationsNativeAppearanceReady || decorationsAhead) && !pagesDrawingDecorations?.has(page.pageNumber) ? (
                 <PdfDecorationOverlay
                   decorations={effectiveDocumentDecorations}
                   page={visibleOrdinalForOriginal(page.pageNumber)}
@@ -4301,6 +4447,8 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   : null}
                 {pageHighlights.map((h) =>
                   h.rects.map((r, idx) => {
+                    const drawnByPage = (managedTextMarkupAppearanceReady && Boolean(h.nativeMarkup)) ||
+                      paintedHighlightIds.has(h.id);
                     // A slanted quad paints (and takes clicks) inside
                     // its own four vertices, never its bounding box
                     
@@ -4317,7 +4465,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                     const wash = pdfHighlightWashAttributes({
                       color: h.color,
                       markupStyle: h.markupStyle,
-                      drawnByPage: managedTextMarkupAppearanceReady && Boolean(h.nativeMarkup),
+                      drawnByPage,
                       rect: r,
                       quad: quadLayout ? quad : null,
                     });
@@ -4328,6 +4476,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                       className="pdf-viewer__highlight-rect"
                       
                       data-mr-comment-id={undefined}
+                      data-highlight-id={h.id}
                       data-highlight-quad={quadLayout ? "true" : undefined}
                       {...(wash ?? {})}
                       style={{
@@ -4341,13 +4490,10 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                               clipPath: quadLayout.clipPath,
                             }
                           : highlightMarkupRectStyle(
-                              h.color,
+                              pdfHighlightShownColor(h.color, h.markupStyle),
                               h.markupStyle ?? "highlight",
                             )),
-                        ...(managedTextMarkupAppearanceReady &&
-                        h.nativeMarkup
-                          ? { opacity: 0 }
-                          : {}),
+                        ...(drawnByPage ? { opacity: 0 } : {}),
                       }}
                       data-native-text-markup={
                         h.nativeMarkup ? h.nativeMarkup.subtype : undefined
@@ -4380,7 +4526,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                           {quadLayout.paint.kind === "fill" ? (
                             <polygon
                               points={quadLayout.paint.points}
-                              fill={h.color}
+                              fill={pdfHighlightShownColor(h.color, h.markupStyle)}
                             />
                           ) : (
                             <polyline
@@ -4539,7 +4685,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   const display = nativeShapeDisplayGeometry(shape, scale);
                   return (
                     <g key={shape.id} aria-hidden data-testid="pdf-native-source-shape-paint" style={{ pointerEvents: "none" }}>
-                      {renderShapeSvg(display, shape.color, shape.width)}
+                      {renderShapeSvg(display, shape.color, shape.width, shapePage)}
                     </g>
                   );
                 })}
@@ -4550,17 +4696,19 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                     key={shape.id}
                     aria-hidden
                     data-testid="pdf-shape-paint"
+                    data-pdf-own-paint={pdfLive?.active(page.pageNumber, `shape:${shape.id}`) ? undefined
+                      : pdfOwnPaint("shape", shapeBox(shape))}
                     transform={heldShapeTransform(shape)}
                     style={{
                       pointerEvents: "none",
-                      ...(managedShapeAppearanceReady &&
-                      managedNativeShapeIdSet.has(shape.id) &&
+                      ...(((managedShapeAppearanceReady &&
+                      managedNativeShapeIdSet.has(shape.id)) || paintedShapeIds.has(shape.id)) &&
                       !pdfLive?.active(page.pageNumber, `shape:${shape.id}`)
                         ? { opacity: 0 }
                         : null),
                     }}
                   >
-                    {renderShapeSvg(shape, shape.color, shape.width)}
+                    {renderShapeSvg(shape, shape.color, shape.width, shapePage)}
                   </g>
                 ))}
                 {pageDrawingShape ? (
@@ -4581,7 +4729,8 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                         lineEnd: shapeLineEnd,
                       },
                       shapeColor,
-                      shapeWidth,
+                      areaHighlightActive ? PDF_SHAPE_MIN_WIDTH : shapeWidth,
+                      shapePage,
                     )}
                   </g>
                 ) : null}
@@ -4593,11 +4742,11 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                         .join(" ")}
                       fill="none"
                       stroke={shapeColor}
-                      strokeWidth={shapeWidth}
+                      strokeWidth={(shapeWidth / 100) * shapePage.minPoints * scale}
                       strokeDasharray={shapeLineDashPattern(
                         shapeLineStyle,
-                        shapeWidth,
-                      )?.dashArray.join(" ")}
+                        (shapeWidth / 100) * shapePage.minPoints,
+                      )?.dashArray.map((length) => length * scale).join(" ")}
                       strokeLinecap={
                         shapeLineDashPattern(shapeLineStyle, shapeWidth)
                           ?.lineCap ?? "round"
@@ -6654,6 +6803,8 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                       className="pdf-viewer__signature"
                       data-testid="pdf-signature"
                       data-signature-kind={sig.kind}
+                      data-pdf-own-paint={pdfLive?.active(page.pageNumber, `signature:${sig.id}`) ? undefined
+                        : pdfOwnPaint("stamp", heldSignature)}
                       data-native-signature={
                         managedNativeSignatureIdSet.has(sig.id)
                           ? "true"
@@ -6698,8 +6849,8 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                             : `rotate(${angle}deg)`;
                         })(),
                         transformOrigin: "center center",
-                        ...(managedSignatureAppearanceReady &&
-                        managedNativeSignatureIdSet.has(sig.id) &&
+                        ...(((managedSignatureAppearanceReady &&
+                        managedNativeSignatureIdSet.has(sig.id)) || paintedStampIds.has(sig.id)) &&
                         !pdfLive?.active(page.pageNumber, `signature:${sig.id}`)
                           ? { opacity: 0 }
                           : null),
@@ -6713,13 +6864,16 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                         });
                       }}
                     >
-                      {sig.kind !== "typed" ? (
+                      {sig.kind !== "typed" || sig.nativeAppearanceImage ? (
+                        // (A typed one by the picture the file is given of
+                        // it: set as words by the window's height, it was
+                        // cut to "Ada …" until its save came back.)
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           className="pdf-viewer__signature-image"
-                          src={sig.image}
+                          src={sig.kind !== "typed" ? sig.image : sig.nativeAppearanceImage}
                           alt={t("pdfSign.imageAlt")}
-                          data-testid="pdf-signature-image"
+                          data-testid={sig.kind !== "typed" ? "pdf-signature-image" : "pdf-signature-text"}
                           draggable={false}
                         />
                       ) : (
@@ -6777,14 +6931,16 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                       className="pdf-viewer__signature"
                       aria-hidden
                       data-testid="pdf-stamp-paint"
+                      data-pdf-own-paint={pdfLive?.active(page.pageNumber, `stamp:${st.id}`) ? undefined
+                        : pdfOwnPaint("stamp", held)}
                       style={{
                         left: `${held.x}%`,
                         top: `${held.y}%`,
                         width: `${held.width}%`,
                         height: `${held.height}%`,
                         pointerEvents: "none",
-                        ...(managedStampAppearanceReady &&
-                        managedNativeStampIdSet.has(st.id) &&
+                        ...(((managedStampAppearanceReady &&
+                        managedNativeStampIdSet.has(st.id)) || paintedStampIds.has(st.id)) &&
                         !pdfLive?.active(page.pageNumber, `stamp:${st.id}`)
                           ? { opacity: 0 }
                           : null),
@@ -7351,7 +7507,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                       {/* Its NoZoom paint is the shape layer's; this copy only
                           takes the click. */}
                       {fixedOnScreen ? (
-                        <g opacity={0}>{renderShapeSvg(display, shape.color, shape.width)}</g>
+                        <g opacity={0}>{renderShapeSvg(display, shape.color, shape.width, shapePage)}</g>
                       ) : null}
                       <rect
                         x={box.x}
@@ -7439,7 +7595,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                         />
                       );
                     })()}
-                    {renderShapeSvg(shape, shape.color, shape.width)}
+                    {renderShapeSvg(shape, shape.color, shape.width, shapePage)}
                     <title>{t("pdfShape.select")}</title>
                   </g>
                   </svg>
@@ -7498,9 +7654,6 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                           onNativeSourceInkTransform
                           ? "pointer"
                           : "default",
-                        outline: selected
-                          ? "2px solid rgba(37, 99, 235, 0.85)"
-                          : undefined,
                       }}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -7585,6 +7738,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                         {t("pdf.viewer.selectInkAnnotation")}
                       </title>
                     </path>
+                    {inkSelectionRect(stroke.points, page)}
                     </svg>
                   );
                 })}
@@ -7753,20 +7907,6 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                       }}
                     >
                       {pdfStampContent(st, presetEntry?.text ?? "", stampColor, t("pdfStampTool.imageAlt"), true)}
-                      <button
-                        type="button"
-                        className="pdf-viewer__signature-delete"
-                        aria-label={t("pdfStampTool.delete")}
-                        title={t("pdfStampTool.delete")}
-                        data-testid="pdf-stamp-delete"
-                        disabled={stampSaving || !annotationContextWritable}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleStampDelete(st.id);
-                        }}
-                      >
-                        <Trash2 size={12} aria-hidden />
-                      </button>
                     </div>
                   );
                 })}
@@ -7780,6 +7920,9 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   pageWidth={rotated ? page.height : page.width}
                   pageHeight={rotated ? page.width : page.height}
                   paintedDirectives={chartAuthoring.paintedDirectives}
+                  takenOut={chartAuthoring.takenOut?.filter((entry) => entry.page === page.pageNumber)}
+                  drawing={drawnObjectsByPage?.get(page.pageNumber)}
+                  onOmit={(frames) => omitDrawnObjects?.(page.pageNumber, "chart", frames)}
                   themeAccents={chartAuthoring.themeAccents}
                   fileDrawnIds={chartAuthoring.fileDrawnIds}
                   writable={chartAuthoring.writable}
@@ -7788,6 +7931,7 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   onSelectionChange={(id) => onChartSelectionChange?.(id)}
                   onChange={(chart) => void chartAuthoring.onUpsert(chart)}
                   onDelete={(chart) => void chartAuthoring.onDelete(chart)}
+                  onPictureFailed={chartAuthoring.onPictureFailed}
                   preview={chartPreview}
                   t={t}
                 />
@@ -7800,6 +7944,9 @@ export function PdfViewerPages({ viewport }: { viewport: PdfViewerPagesModel }) 
                   cssHeight={(rotated ? page.width : page.height) * scale}
                   pxPerPoint={scale}
                   paintedDirectives={tableAuthoring.paintedDirectives}
+                  takenOut={tableAuthoring.takenOut?.filter((entry) => entry.page === page.pageNumber)}
+                  drawing={drawnObjectsByPage?.get(page.pageNumber)}
+                  onOmit={(frames) => omitDrawnObjects?.(page.pageNumber, "table", frames)}
                   writable={tableAuthoring.writable}
                   selection={tableSelection && tableAuthoring.tables.some((table) =>
                     table.id === tableSelection.tableId && table.page === page.pageNumber) ? tableSelection : null}

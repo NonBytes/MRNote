@@ -318,6 +318,26 @@ const TEXT_ALIGN_VALUES = new Set<DocumentTextAlign>([
  * on an empty paragraph of a range "a drop cap needs a visible first
  * character"). Turning a cap off reaches every paragraph.
  */
+/**
+ * Insert > Drop Cap on a list paragraph starts its first line at the text, as
+ * Word does (probe rr72-listdropcap, Word 16.0.20527: the numbered paragraph
+ * after the cap's frame states ``w:ind w:firstLine="0"``, the frame restating
+ * the list's hanging), so the page is the file the save writes and reopens.
+ * ``window.__docsListDropCapIndentOff = true``: the indent is left as it was.
+ */
+function dropCapListItemIndent(
+  attrs: Record<string, unknown>,
+  doc: PmNode | undefined,
+  pos: number | undefined,
+): Record<string, unknown> {
+  if (!doc || pos === undefined || attrs.firstLineIndentPt === 0) return {};
+  if (typeof window !== "undefined" && (window as { __docsListDropCapIndentOff?: boolean }).__docsListDropCapIndentOff) {
+    return {};
+  }
+  const parent = doc.resolve(pos).parent.type.name;
+  return parent === "listItem" ? { firstLineIndentPt: 0 } : {};
+}
+
 export function paragraphTakesDropCap(doc: PmNode, pos: number): boolean {
   const node = doc.nodeAt(pos);
   if (!node || node.type.name !== "paragraph") return false;
@@ -2887,6 +2907,8 @@ const DocumentFormatting = Extension.create<DocumentFormattingOptions>({
         updateAttrs: (
           attrs: Record<string, unknown>,
           nodeType?: string,
+          doc?: PmNode,
+          pos?: number,
         ) => Record<string, unknown>,
         includeFlowObjects = false,
         accepts?: (doc: PmNode, pos: number) => boolean,
@@ -2941,7 +2963,7 @@ const DocumentFormatting = Extension.create<DocumentFormattingOptions>({
         let changed = false;
 
         positions.forEach(({attrs: currentAttrs, type}, pos) => {
-          const nextAttrs = updateAttrs({ ...currentAttrs }, type);
+          const nextAttrs = updateAttrs({ ...currentAttrs }, type, state.doc, pos);
           const changedAttrs = Object.keys(nextAttrs).some(
             (key) => nextAttrs[key] !== currentAttrs[key],
           );
@@ -3161,19 +3183,19 @@ const DocumentFormatting = Extension.create<DocumentFormattingOptions>({
         })),
       setDropCap: (value) =>
         updateSelectedTextBlocks(
-          (attrs) => ({
+          (attrs, _type, doc, pos) => ({
             ...attrs,
             dropCap: normalizeDropCap(value),
             // Turning the cap off forgets its options, as Word's None does.
             ...(normalizeDropCap(value)
-              ? {}
+              ? dropCapListItemIndent(attrs, doc, pos)
               : { dropCapLines: null, dropCapPosition: null, dropCapDistancePt: null }),
           }),
           false,
           normalizeDropCap(value) ? paragraphTakesDropCap : undefined,
         ),
       setDropCapOptions: (options) =>
-        updateSelectedTextBlocks((attrs, type) => {
+        updateSelectedTextBlocks((attrs, type, doc, pos) => {
           // Word draws a drop cap only on a body paragraph (a heading's
           // first letter keeps its own size, as the stylesheet rule says).
           if (type !== "paragraph" || options.position === null) {
@@ -3187,6 +3209,7 @@ const DocumentFormatting = Extension.create<DocumentFormattingOptions>({
           }
           return {
             ...attrs,
+            ...(normalizeDropCap(attrs.dropCap) ? {} : dropCapListItemIndent(attrs, doc, pos)),
             dropCap: "dropped",
             dropCapPosition: options.position === "margin" ? "margin" : null,
             dropCapLines:

@@ -9,5 +9,7 @@
 /* eslint-disable */
 import { inertClass, inertComponent, inertFunction, inertHook, inertValue } from "@mrnote/core/host/inert.ts";
 
+export const getApiBaseUrl: any = inertFunction("lib/env.ts#getApiBaseUrl", "string");
+export type getApiBaseUrl = any;
 export const getApiHttpBaseUrl: any = inertFunction("lib/env.ts#getApiHttpBaseUrl", "string");
 export type getApiHttpBaseUrl = any;

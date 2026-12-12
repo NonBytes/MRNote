@@ -104,7 +104,7 @@ export function normalizeNativeGrid(value: unknown): NativeGrid | undefined {
     ...(value.font.themeRole === "major" || value.font.themeRole === "minor" ? { themeRole: value.font.themeRole } : {}),
     ...(value.font.bold === true ? { bold: true } : {}), ...(value.font.italic === true ? { italic: true } : {}),
     ...(excelFontRecordOf(value.font.record) ? { record: excelFontRecordOf(value.font.record) } : {}),
-    ...(value.font.scriptCharset === 177 || value.font.scriptCharset === 178 ? { scriptCharset: value.font.scriptCharset } : {}) },
+    ...(value.font.scriptCharset === 177 || value.font.scriptCharset === 178 || value.font.scriptCharset === 222 ? { scriptCharset: value.font.scriptCharset } : {}) },
     ...(metricsFont ? { metricsFont } : {}),
     columns, baseColumnWidth: value.baseColumnWidth, defaultPixels: value.defaultPixels,
     ...(typeof value.sourceThemeFontId === "string" && value.sourceThemeFontId.length <= 100 ? { sourceThemeFontId: value.sourceThemeFontId } : {}),
@@ -399,6 +399,9 @@ export function spreadsheetFontAvailable(family: string): boolean | undefined {
   return available;
 }
 
+/** A face whose Latin letters and digits are another face's, drawn here by that face's stand-ins. */
+const SHEET_LATIN_TWIN_FACES: Readonly<Record<string, string>> = { "leelawadee ui": "Segoe UI" };
+
 const LATIN_SERIF_FACE = /^(times( new roman)?|georgia|cambria|garamond|book antiqua|palatino( linotype)?|century( schoolbook)?|constantia|bookman old style|baskerville( old face)?|perpetua|goudy old style|bodoni mt|didot|hoefler text|charter|iowan old style)$/i;
 const LATIN_SERIF_STAND_IN = /^(tinos|caladea|gelasio|literata|bodoni moda|rokkitt|cormorant garamond|eb garamond|tex gyre pagella|cardo|alegreya|liberation serif|crimson (text|pro)|libre baskerville)$/i;
 
@@ -499,7 +502,14 @@ function buildSpreadsheetFontStack(family: string | undefined): string {
   // of its clone, declared with the face (hangul-em.ts sheetHangulEmFamily).
   // It holds Hangul alone; every other character falls through to the face.
   const hangul = cut ? null : sheetHangulEmFamily(face);
-  const standIns = face ? officeFontSubstitutes(face) : [];
+  // Leelawadee UI's Latin is Segoe UI's, advance for advance (lookwin lw265
+  // x40: 35 letters and digits of Excel's print within 0.001 em); its own
+  // stand-in (Noto Sans Thai) holds no Latin, so the sheet draws its Latin
+  // in Segoe UI's clone, ahead of the Thai stand-in. The sheet's own stack:
+  // the shared substitutes, the Docs and PPT stacks are unchanged.
+  const latinTwin = face ? SHEET_LATIN_TWIN_FACES[face.trim().toLowerCase()] : undefined;
+  if (latinTwin) ensureOfficeFontFaces(latinTwin);
+  const standIns = face ? [...(latinTwin ? officeFontSubstitutes(latinTwin) : []), ...officeFontSubstitutes(face)] : [];
   const substitutes = standIns.map((name) => `"${name}", `).join("");
   // Han text in a Latin face has no glyphs of its own and takes the system's
   // East Asian fallback, which keeps the face's class: Excel draws the Han in

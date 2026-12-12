@@ -36,6 +36,7 @@ import {
 import { promptText } from "@mrnote/core/web/components/ui/modal-dialog.tsx";
 import { type PeerPlace } from "@/components/notebook/PeerPlaceAvatars";
 import { readPeerCarets, subscribePeerCarets } from "@mrnote/core/web/lib/collab/peer-caret-overlay.ts";
+import type { CollabPresenceEntry } from "@mrnote/core/web/lib/collab/collab-state.ts";
 import { officeBlurWentIntoChrome } from "@mrnote/core/web/lib/office-inactive-selection.ts";
 import { isCompatMouseFromTouch } from "@mrnote/core/web/lib/pointer-capability.ts";
 import { importedDocumentStyleIdentity } from "@mrnote/core/web/lib/document-style-identity.ts";
@@ -1095,6 +1096,11 @@ import {
   runNumberingLibraryButton,
 } from "./native-document/listButtons";
 import { canIndentWholeList, indentWholeList } from "./native-document/listWholeIndent";
+import {
+  canIndentSingleLevel,
+  indentSingleLevelItems,
+  isSingleLevelIndent,
+} from "./native-document/singleLevelListIndent";
 import { liftListItemKeepingLists } from "./native-document/listLevelCommands";
 import {
   applyHyperlink,
@@ -1291,9 +1297,11 @@ import { LibreOfficeNeededText, libreOfficeToastAction } from "@mrnote/core/web/
 import { canEnableLibreOfficeFor } from "@mrnote/core/web/lib/desktop-libreoffice.ts";
 import { subscribeBreakRefusal } from "@mrnote/core/web/components/console/editor/native-document/breakPlacement.ts";
 import { useChangedState } from "@mrnote/core/web/hooks/useChangedState.ts";
+import { ToastAction } from "@mrnote/core/web/components/ui/toast.tsx";
 import {
   downloadPageExport,
   isPageExportLossConfirmationError,
+  isPdfPrintUnavailableError,
   type PageExportLastGoodCopy,
   type PageExportMarkupView,
   type PageExportReviewDisplay,
@@ -1323,6 +1331,7 @@ import {
 } from "@mrnote/core/web/lib/document-media.ts";
 import { canonicalDocxExportSourceFingerprint } from "../../../lib/document-export/canonical-docx-export-authority";
 import { isApiRequestError } from "@mrnote/core/web/lib/api.ts";
+import { friendlyMessageForCode } from "@mrnote/core/web/lib/errors/user-message.ts";
 import { BROWSER_PRINT_EXPORT_INTENT, BROWSER_PRINT_MARKUP_EXPORT_INTENT, CANONICAL_DOCUMENT_EXPORT_INTENTS, defaultPrintIntent, INITIAL_EXPORT_STATUS, OFFLINE_DOCUMENT_EXPORT_INTENTS, documentExportMenuIntents, documentExportSourceFingerprint, exportErrorMessage, exportStatusReducer, isPdfExportUnsupportedObjectError, type ExportIntent } from "../../../lib/document-export/export-intent";
 import {
   createBrowserQuickPartsGallery,
@@ -1349,7 +1358,7 @@ import {
 } from "../../../lib/document-export/docx-server-export";
 import type { TipTapNode } from "@/lib/document-export/tiptap-json";
 import { canonicalDocumentJson } from "@mrnote/core/web/lib/collab/paged-document-projection.ts";
-import { warmDocumentRoomForFirstEdit } from "@mrnote/core/web/lib/collab/collab-extensions.ts";
+import { documentPeersBeforeRoom, documentRoomAwareness, warmDocumentRoomForFirstEdit } from "@mrnote/core/web/lib/collab/collab-extensions.ts";
 import { inkPointerArbiter } from "@mrnote/core/web/lib/ink-pointer-policy.ts";
 import {
   DOCX_REJECT_PREFLIGHT_LOCATOR_ATTR,
@@ -4352,6 +4361,7 @@ function listIndentBlocked(editor: Editor): boolean {
   const item = active(editor, "taskItem") ? "taskItem" : active(editor, "listItem") ? "listItem" : null;
   if (!item) return false;
   try {
+    if (isSingleLevelIndent(editor.state)) return !canIndentSingleLevel(editor.state, 1);
     if (canIndentWholeList(editor.state, 1)) return false;
     return !editor.can().sinkListItem(item);
   } catch {
@@ -6490,6 +6500,37 @@ function documentPageNumberAt(editor: Editor, pos: number): number | null {
   return index + 1 + blanksBefore;
 }
 
+const NO_PRESENT_PEERS: readonly CollabPresenceEntry[] = [];
+
+/**
+ * The people in a paged document's room while it holds nothing to place a
+ * caret in (documentPeersBeforeRoom): read again as its presence changes and
+ * as the editor's transactions go (the room is read into the view by one);
+ * the same array while nobody came or went. Empty once the room is read in.
+ */
+function useDocumentPeersBeforeRoom(editor: Editor): readonly CollabPresenceEntry[] {
+  const cache = useRef<{ signature: string; value: readonly CollabPresenceEntry[] }>({ signature: "", value: NO_PRESENT_PEERS });
+  const subscribe = useCallback((listener: () => void) => {
+    if (editor.isDestroyed) return () => undefined;
+    const awareness = documentRoomAwareness(editor);
+    const runtime = editor as RuntimeEditor;
+    awareness?.on("change", listener);
+    runtime.on?.("transaction", listener);
+    return () => {
+      awareness?.off("change", listener);
+      runtime.off?.("transaction", listener);
+    };
+  }, [editor]);
+  const read = useCallback(() => {
+    const before = documentPeersBeforeRoom(editor);
+    const peers = before?.peers ?? [];
+    const signature = peers.map((entry) => `${entry.clientId}\u0000${entry.user.id ?? ""}\u0000${entry.user.name}\u0000${entry.user.color}`).join("\u0001");
+    if (signature !== cache.current.signature) cache.current = { signature, value: peers.length > 0 ? peers : NO_PRESENT_PEERS };
+    return cache.current.value;
+  }, [editor]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 
 
 
@@ -6503,9 +6544,10 @@ const DocumentPeerPages = memo(function DocumentPeerPages({ editor }: { editor: 
   const subscribe = useCallback((listener: () => void) => subscribePeerCarets(view, listener), [view]);
   const read = useCallback(() => readPeerCarets(view), [view]);
   const carets = useSyncExternalStore(subscribe, read, read);
+  const present = useDocumentPeersBeforeRoom(editor);
   const peers = useMemo<PeerPlace[]>(() => {
     if (editor.isDestroyed) return [];
-    return carets.map((caret) => {
+    const placed: PeerPlace[] = carets.map((caret) => {
       const page = documentPageNumberAt(editor, caret.head);
       return {
         clientId: caret.clientId,
@@ -6516,7 +6558,14 @@ const DocumentPeerPages = memo(function DocumentPeerPages({ editor }: { editor: 
         where: page === null ? null : t("collab.peerOnPage", { page }),
       };
     });
-  }, [carets, editor, t]);
+    // Before the room holds anything (a new, empty document) no caret can be
+    // told: the people in it are shown all the same, on no page.
+    for (const entry of present) {
+      if (placed.some((peer) => peer.clientId === entry.clientId || (entry.user.id !== null && peer.userId === entry.user.id))) continue;
+      placed.push({ clientId: entry.clientId, userId: entry.user.id, name: entry.user.name, color: entry.user.color, label: null, where: null });
+    }
+    return placed;
+  }, [carets, editor, present, t]);
   const label = useCallback((peer: PeerPlace) => t("collab.goToPeer", { name: peer.name }), [t]);
   if (peers.length === 0) return null;
   return (
@@ -14789,6 +14838,9 @@ function DocumentToolbar({ editor: documentEditor, footerPortalTarget, liveInkAw
   }, [cycleChangeCase, docsOfficeParityV2, editor]);
 
   const applyIndent = useCallback(() => {
+    // Word: a singleLevel numbering's items are indented, never nested
+    // (reading 587, singleLevelListIndent).
+    if (restoredChain().command(({ state, tr }) => indentSingleLevelItems(state, tr, 1)).run()) return;
     // Word: at the first item of a numbered list (or a selection from it)
     // there is no item to go under, and the whole list moves instead.
     if (restoredChain().command(({ state, tr }) => indentWholeList(state, tr, 1)).run()) return;
@@ -14804,6 +14856,7 @@ function DocumentToolbar({ editor: documentEditor, footerPortalTarget, liveInkAw
   }, [editor, restoredChain]);
 
   const applyOutdent = useCallback(() => {
+    if (restoredChain().command(({ state, tr }) => indentSingleLevelItems(state, tr, -1)).run()) return;
     if (restoredChain().command(({ state, tr }) => indentWholeList(state, tr, -1)).run()) return;
     // Word's Decrease Indent on list items: only the items' own levels move,
     // as Shift+Tab does (listLevelCommands).
@@ -22196,6 +22249,9 @@ function DocumentToolbar({ editor: documentEditor, footerPortalTarget, liveInkAw
         return t("toolbar.exportPdfUnsupportedObject");
       }
       if (isOfficeEncryptionError(error)) return t("officeEncryption.exportFailed");
+      // The server could not print the PDF this time, even asked again (lib/page-export
+      // PDF_PRINT_RETRY_EVENT): said as that, with Try again beside it, never a different-looking file.
+      if (isPdfPrintUnavailableError(error)) return t("toolbar.exportPdfPrintUnavailable");
       // MRNote Classic without LibreOffice: the server says what to install
       // to write an .odt (the sheet and the deck show the server's words too).
       if (isApiRequestError(error) && error.code === "libreoffice_required" && error.message) {
@@ -22208,6 +22264,16 @@ function DocumentToolbar({ editor: documentEditor, footerPortalTarget, liveInkAw
       }
       if (isDocxExportTooLargeError(error)) {
         return t("toolbar.exportDocxTooLarge");
+      }
+      // A long Word document whose rest is still being read, or could not be
+      // read (its parts unread): said as what it is, in the reader's
+      // language, never the server's English or an unknown failure.
+      if (
+        isApiRequestError(error)
+        && (error.code === "document_parts_unread" || error.code === "document_import_in_progress")
+      ) {
+        const said = friendlyMessageForCode(error.code);
+        if (said) return said;
       }
       return exportErrorMessage(error, t("toolbar.exportUnknownError"), [
         t("toolbar.exportBlockedStale"),
@@ -22369,7 +22435,20 @@ function DocumentToolbar({ editor: documentEditor, footerPortalTarget, liveInkAw
                 action: libreOfficeToastAction(error, () => void requestExportRef.current?.(intent)),
                 duration: Number.POSITIVE_INFINITY,
               }
-            : {}),
+            : isPdfPrintUnavailableError(error)
+              ? {
+                  action: (
+                    <ToastAction
+                      altText={t("toolbar.exportTryAgain")}
+                      onClick={() => void requestExportRef.current?.(intent)}
+                      data-testid="document-export-try-again"
+                    >
+                      {t("toolbar.exportTryAgain")}
+                    </ToastAction>
+                  ),
+                  duration: Number.POSITIVE_INFINITY,
+                }
+              : {}),
         });
       } finally {
         if (exportInFlightRef.current === exportAuthority) {

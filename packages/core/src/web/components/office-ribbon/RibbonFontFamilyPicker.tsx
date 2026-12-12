@@ -991,6 +991,8 @@ export function RibbonFontFamilyPicker({
           }
           data-control-surface={controlSurface}
           data-testid={option.testId}
+          data-font-section={keyPrefix}
+          data-font-names={fontSearchNames(option).join("\n")}
           {...officeFormatPreviewHandlers(
             formatPreview,
             (themeRole ? (option.previewFamily ?? familyValue) : familyValue)
@@ -1300,15 +1302,15 @@ export function RibbonFontFamilyPicker({
                         )
                         ?.focus();
                     } else if (event.key === "Enter") {
-                      // Excel's font box: Enter takes the first font the typed
-                      // text matches.
+                      // Excel's font box: Enter takes the font the typed text
+                      // names (fontSearchEnterTarget).
                       event.preventDefault();
                       event.stopPropagation();
-                      const first = Array.from(
+                      const rows = Array.from(
                         menuRef.current?.querySelectorAll<HTMLElement>(
                           '[role="menuitem"]:not([data-disabled])[data-testid]',
                         ) ?? [],
-                      ).find((item) => {
+                      ).filter((item) => {
                         const id = item.getAttribute("data-testid") ?? "";
                         return (
                           !id.endsWith("-browse") &&
@@ -1316,7 +1318,16 @@ export function RibbonFontFamilyPicker({
                           (item.textContent ?? "").trim() !== ""
                         );
                       });
-                      first?.click();
+                      fontSearchEnterTarget(
+                        rows.map((element) => ({
+                          element,
+                          section: element.getAttribute("data-font-section"),
+                          names: (element.getAttribute("data-font-names") ?? "")
+                            .split("\n")
+                            .filter(Boolean),
+                        })),
+                        query,
+                      )?.element.click();
                     } else if (event.key !== "Escape") {
                       event.stopPropagation();
                     }
@@ -1398,4 +1409,39 @@ export function ribbonFontFamilyLabel(
   labels: Readonly<Record<string, string>> = {},
 ): string {
   return labels[family] ?? officePrimaryFontFamily(family);
+}
+
+/** The names a row's font answers to in the search box: its label, its
+ * family's primary face and the name a Chinese system gives that face. */
+function fontSearchNames(option: RibbonFontFamilyOption): string[] {
+  const names = [option.label];
+  const family = option.value ?? option.previewFamily;
+  if (typeof family === "string") {
+    const primary = officePrimaryFontFamily(family);
+    names.push(primary);
+    const localized = officeFamilyLocalizedName(primary);
+    if (localized) names.push(localized);
+  }
+  return names.filter((name) => name.trim() !== "");
+}
+
+/**
+ * The row Enter in the font search box takes. Word's and Excel's font box
+ * apply the font the typed text names: a face named in full is that face,
+ * never the theme row that happens to resolve to it ("맑은 고딕 (Body)" is
+ * listed first and matched "맑은 고딕" too -- choosing it bound the text to
+ * the theme's body font instead of naming the face, corpus page 408391b6).
+ * Order: a concrete face whose name is the typed text; any row so named (a
+ * theme row typed out in full); the first concrete face the text matches;
+ * the first row at all.
+ */
+export function fontSearchEnterTarget<T extends { section: string | null; names: readonly string[] }>(
+  rows: readonly T[],
+  query: string,
+): T | undefined {
+  const wanted = query.trim().toLocaleLowerCase();
+  const concrete = rows.filter((row) => row.section !== "theme");
+  const named = (row: T) =>
+    wanted !== "" && row.names.some((name) => name.trim().toLocaleLowerCase() === wanted);
+  return concrete.find(named) ?? rows.find(named) ?? concrete[0] ?? rows[0];
 }

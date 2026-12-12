@@ -48,14 +48,22 @@ export function renderShapeSvg(
   },
   color: string,
   strokeWidth: number,
+  
+
+
+
+  page?: { readonly minPoints: number; readonly scale: number },
 ): ReactNode {
+  const strokePoints = page ? (strokeWidth / 100) * page.minPoints : strokeWidth;
+  const strokeScale = page?.scale ?? 1;
+  const strokePx = strokePoints * strokeScale;
   // Optional interior fill (rect / ellipse only) resolved by the pure helper so
   // the SVG matches the flatten bake; null → an outline-only stroke (fill:none).
   const fill = resolveShapeFill(shape);
   const opacity = resolveShapeOpacity(shape.opacity);
   const linePattern = shapeLineDashPattern(
     resolveShapeLineStyle(shape),
-    strokeWidth,
+    strokePoints,
   );
   const lineEndings = resolveShapeLineEndings(shape);
   const markerSize = shapeLineMarkerSize(strokeWidth);
@@ -63,8 +71,8 @@ export function renderShapeSvg(
     fill: fill ? fill.color : ("none" as const),
     fillOpacity: fill ? fill.opacity : undefined,
     stroke: color,
-    strokeWidth,
-    strokeDasharray: linePattern?.dashArray.join(" "),
+    strokeWidth: strokePx,
+    strokeDasharray: linePattern?.dashArray.map((length) => length * strokeScale).join(" "),
     strokeLinecap: linePattern?.lineCap ?? ("round" as const),
     strokeLinejoin: "round" as const,
     vectorEffect: "non-scaling-stroke" as const,
@@ -87,7 +95,7 @@ export function renderShapeSvg(
       "data-pdf-shape-line-ending": ending,
       fill: geometry.kind === "openArrow" ? "none" : color,
       stroke: color,
-      strokeWidth,
+      strokeWidth: strokePx,
       strokeLinecap: "round" as const,
       strokeLinejoin: "round" as const,
       vectorEffect: "non-scaling-stroke" as const,

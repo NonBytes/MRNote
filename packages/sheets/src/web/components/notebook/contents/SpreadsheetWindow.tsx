@@ -1337,7 +1337,7 @@ import {
 } from "@mrnote/core/web/lib/spreadsheet/sparkline.ts";
 import { DEFAULT_SLICER_HEIGHT, DEFAULT_SLICER_WIDTH, distinctColumnValues as slicerDistinctValues, MAX_SLICER_BUTTON_HEIGHT, MAX_SLICER_COLUMNS, MAX_SLICER_HEIGHT, MAX_SLICER_TITLE_LENGTH, MAX_SLICER_WIDTH, MAX_SLICERS, MIN_SLICER_BUTTON_HEIGHT, MIN_SLICER_HEIGHT, MIN_SLICER_WIDTH, normalizeSlicer, normalizeSlicers, pivotSlicerFieldValues, resolvePivotSlicerField, SLICER_STYLE_IDS, type Slicer, type SlicerStyleId } from "../../../lib/spreadsheet/slicer";
 import { defaultTableColumnName, MAX_DATA_TABLES, MAX_TABLE_ALT_TEXT_LENGTH, MAX_TABLE_ALT_TEXT_SUMMARY_LENGTH, normalizeDataTableColumnFilter, normalizeDataTableFilterColor, isDataTableIconSetName, normalizeDataTables, TABLE_STYLE_PRESETS, tableCellRole, tableStyleCellPaint, tableNativeStructureBlocked, tableStyleChoiceOf, nativeTableStyleChoice, type DataTable, type DataTableColumnFilter, type DataTableIconFilter, type DataTableSortCondition, type DataTableSortState, type TableCellRole, type TableStyleChoice, DEFAULT_NEW_TABLE_STYLE_ID, type TableTotalKind } from "@mrnote/core/web/lib/spreadsheet/data-table.ts";
-import { deletableLineCount, inheritInsertedLineFormats, mapCellThroughLineEdit, mapCellKeyThroughLineEdit, type SheetLineEdit, MAX_STRUCTURAL_INSERT_LINES, arrayPartEditRefused, arrayFormulaBlocks, arrayPartEntryBlockedAt, type StructuralInsertRefusal } from "@mrnote/core/web/lib/spreadsheet/structural.ts";
+import { arrayPartWrittenBetween, deletableLineCount, inheritInsertedLineFormats, mapCellThroughLineEdit, mapCellKeyThroughLineEdit, type SheetLineEdit, MAX_STRUCTURAL_INSERT_LINES, arrayPartEditRefused, arrayFormulaBlocks, arrayPartEntryBlockedAt, type StructuralInsertRefusal } from "@mrnote/core/web/lib/spreadsheet/structural.ts";
 import { announceWorkbookLineEdit, takeRemoteWorkbookLineEdits, workbookLineEditsShownBy, type WorkbookLineEdit } from "@mrnote/core/web/lib/collab/workbook-line-edits.ts";
 import {
   extendRangeRefsForTableGrowth,
@@ -1458,6 +1458,7 @@ import { pivotStyleCellLook, pivotStyleOptionsOf, savedPivotStyleReport } from "
 import { pivotLiveSourceReads, planWorkbookPivots, withPivotOverlay, type PivotLiveSourceRead, type PivotOverlaySheet, type PivotSourceReadable } from "@mrnote/core/web/lib/spreadsheet/pivot-overlay.ts";
 import {
   cellShiftOutcome,
+  tableTabRowShiftOutcome,
   clearContentsOutcome,
   activeCellAfterLineDelete,
   lineEditOutcome,
@@ -2320,7 +2321,22 @@ function stopPreviewSurfaceEntry(event: ReactKeyboardEvent<HTMLElement>) {
  * Session memory only, per window: a window closed and opened again starts
  * from the workbook's saved view.
  */
-const spreadsheetWindowSessionViews = new Map<string, { sheetId: string; row: number; col: number }>();
+type SpreadsheetWindowSessionView = {
+  sheetId: string; row: number; col: number;
+  /** The sheets' view modes (Normal / Page Layout / Page Break Preview). */
+  viewModes?: Readonly<Record<string, SpreadsheetViewMode>>;
+};
+const spreadsheetWindowSessionViews = new Map<string, SpreadsheetWindowSessionView>();
+/**
+ * An editor unmounted while its window stays (the window's body mounted again
+ * for a save notice, Window.tsx remoteEpoch) notes its view the same way; the
+ * editor mounted in its place takes it at its first read. Never mounted in the
+ * same commit: SpreadsheetPageEditor shows its fallback until its read has
+ * decided. A window that closed (its frame gone) forgets it at once, and one
+ * not taken in this time is forgotten, so a window opened again starts from
+ * the saved view as before.
+ */
+const SPREADSHEET_REMOUNT_VIEW_KEEP_MS = 30_000;
 
 /** Undo/Redo steps of unmounted windows, by window and page (S-165). */
 const parkedSheetHistories = new Map<string, { history: { past: SheetHistoryEntry[]; future: SheetHistoryEntry[] }; at: number }>();
@@ -3587,6 +3603,9 @@ function SpreadsheetWindow({
   const [viewModeBySheet, setViewModeBySheet] =
     useState<Readonly<Record<string, SpreadsheetViewMode>>>({});
   const loadedViewPageRef = useMemo(() => ({ current: null as string | null }), [pageId]);
+  // The page whose server read this window has taken (a kept copy shown first
+  // does not count): from then on the sheet on screen is the person's choice.
+  const serverReadPageRef = useMemo(() => ({ current: null as string | null }), [pageId]);
   // Selection-wide AutoFit runs in small sparse chunks. Every new request or
   // whole-workbook identity replacement rotates this token so stale work exits
   // before it performs another display measurement or commits.
@@ -4183,7 +4202,7 @@ function SpreadsheetWindow({
   const sessionViewKey = windowId ? `${windowId}|${pageId}` : null;
   // The view this window had when it was last unmounted (minimized), taken
   // once: the first load returns to its sheet, the grid to its cell (S-111).
-  const rememberedSessionViewRef = useRef<{ sheetId: string; row: number; col: number } | null | undefined>(undefined);
+  const rememberedSessionViewRef = useRef<SpreadsheetWindowSessionView | null | undefined>(undefined);
   const pendingRememberedScrollRef = useRef<{ sheetId: string; row: number; col: number } | null>(null);
   if (rememberedSessionViewRef.current === undefined) {
     rememberedSessionViewRef.current = sessionViewKey
@@ -4200,16 +4219,43 @@ function SpreadsheetWindow({
   const activeCellViewRef = useRef(activeCell);
   activeCellViewRef.current = activeCell;
   // Minimizing unmounts the editor: it notes where it is first.
-  useRegisterWindowBeforeMinimize(windowId, async () => {
-    if (!sessionViewKey) return;
+  const viewModeBySheetRef = useRef(viewModeBySheet);
+  viewModeBySheetRef.current = viewModeBySheet;
+  const noteSessionView = useCallback((): boolean => {
+    if (!sessionViewKey) return false;
     const shown = liveSheetsRef.current[liveActiveSheetIndexRef.current];
-    if (!shown) return;
+    if (!shown) return false;
     spreadsheetWindowSessionViews.set(sessionViewKey, {
       sheetId: shown.id,
       row: activeCellViewRef.current.row,
       col: activeCellViewRef.current.col,
+      viewModes: viewModeBySheetRef.current,
     });
+    return true;
+  }, [sessionViewKey]);
+  useRegisterWindowBeforeMinimize(windowId, async () => {
+    noteSessionView();
   });
+  // Unmounted with its window still there: the editor mounted in its place
+  
+  // the window's body mounted again after a save, and the window went back to
+  // "Read Me" from "1.A"). Off: window.__sheetKeepViewAcrossRemountOff = true.
+  const windowFrameRef = useRef<Element | null>(null);
+  useLayoutEffect(() => () => {
+    if (!sessionViewKey || spreadsheetWindowSessionViews.has(sessionViewKey)) return;
+    if (typeof window !== "undefined" &&
+      (window as Window & { __sheetKeepViewAcrossRemountOff?: boolean }).__sheetKeepViewAcrossRemountOff === true) return;
+    // Only an editor in a window frame; whether the frame stays is known once
+    // this commit is done (its body mounted again) or not (the window closed).
+    const frame = windowFrameRef.current;
+    if (!frame || !noteSessionView()) return;
+    const noted = spreadsheetWindowSessionViews.get(sessionViewKey);
+    const forget = () => {
+      if (spreadsheetWindowSessionViews.get(sessionViewKey) === noted) spreadsheetWindowSessionViews.delete(sessionViewKey);
+    };
+    window.setTimeout(() => { if (!frame.isConnected) forget(); }, 0);
+    window.setTimeout(forget, SPREADSHEET_REMOUNT_VIEW_KEEP_MS);
+  }, [noteSessionView, sessionViewKey]);
   const editingCellViewRef = useRef(editingCell);
   editingCellViewRef.current = editingCell;
   const followRemoteLineEditsRef = useRef<(edits: WorkbookLineEdit[], context: {
@@ -5547,6 +5593,10 @@ function SpreadsheetWindow({
   // Whether the page takes edits at all (not a viewer's, not a copy waiting
   // for the server's authority): every content write is refused otherwise.
   const pageTakesEditsRef = useRef(true);
+  const pageTookEditsRef = useRef(false);
+  const refusedEntryKeptRef = useRef<string | null>(null);
+  const resilienceKeepsAsideRef = useRef(false);
+  const keepRefusedEntryAsideRef = useRef<(sheetId: string, cells: ReadonlyMap<string, SpreadsheetCell | undefined>) => void>(() => {});
   // Set when a split completes: the wizard then hands focus to the sheet (as
   // Excel's Finish does) instead of back to the ribbon button.
   const textToColumnsReturnToGridRef = useRef(false);
@@ -6137,6 +6187,11 @@ function SpreadsheetWindow({
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const findReplaceReturnFocusRef = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  
+  useLayoutEffect(() => {
+    const frame = rootRef.current?.closest(".wm-window");
+    if (frame) windowFrameRef.current = frame;
+  });
   const cellOnHiddenLineRef = useRef<(row: number, col: number) => boolean>(() => false);
   // The row-number strip's headings are owned by their grid rows by id.
   const rowHeadingIdPrefix = useId();
@@ -7382,9 +7437,6 @@ function SpreadsheetWindow({
       // Restore workbook view options (Show Formulas, gridline/heading visibility,
       // custom fill lists) — all top-level content fields; defaults when absent.
       setViewOptions(loadedViewOptions);
-      // Remote content is shared; the user's current sheet and view mode are
-      // local session choices. Initial and explicit full loads still seed them.
-      if (!preserveSessionView) setViewModeBySheet({});
       const loadedActiveSheetId =
         typeof loadedContent["activeSheetId"] === "string"
           ? loadedContent["activeSheetId"]
@@ -7393,6 +7445,23 @@ function SpreadsheetWindow({
         (sheet) => sheet.id === loadedActiveSheetId,
       );
       const retainedActiveIndex = loadedSheets.findIndex((candidate) => candidate.id === previousActiveId);
+      // The same page read again once it is open (a re-activation's read, a
+      // read back after a refused or read-only save, a restore, an Undo of
+      // the room's history): the sheet the person is on stays, as Excel
+      // keeps the sheet in front when a co-authored workbook takes others'
+      // changes. Only the first read opens on the sheet the workbook was saved
+      // on; a sheet the read no longer holds (deleted) falls back to it.
+      
+      // session edited lines, the page read again without a source, and the
+      // window went back to "Read Me", the next word typed into the wrong
+      // sheet. Off: window.__sheetKeepSheetOnReadAgainOff = true.
+      const keepSessionSheet = !preserveSessionView && source !== "local-preview" &&
+        serverReadPageRef.current === loadedPage.id && loadedViewPageRef.current === loadedPage.id &&
+        retainedActiveIndex >= 0 && !(typeof window !== "undefined" &&
+          (window as Window & { __sheetKeepSheetOnReadAgainOff?: boolean }).__sheetKeepSheetOnReadAgainOff === true);
+      // Remote content is shared; the user's current sheet and view mode are
+      // local session choices. Initial and explicit full loads still seed them.
+      if (!preserveSessionView && !keepSessionSheet) setViewModeBySheet({});
       // A window restored from minimized returns to the sheet it showed.
       const rememberedView = rememberedSessionViewRef.current;
       const rememberedSheetIndex =
@@ -7401,10 +7470,12 @@ function SpreadsheetWindow({
           : -1;
       if (rememberedView) {
         rememberedSessionViewRef.current = null;
-        if (rememberedSheetIndex >= 0) pendingRememberedScrollRef.current = rememberedView;
-        else setActiveCellState({ row: 0, col: 0 });
+        if (rememberedSheetIndex >= 0) {
+          pendingRememberedScrollRef.current = rememberedView;
+          if (rememberedView.viewModes) setViewModeBySheet(rememberedView.viewModes);
+        } else setActiveCellState({ row: 0, col: 0 });
       }
-      if (!preserveSessionView && typeof window !== "undefined") {
+      if (!preserveSessionView && !keepSessionSheet && typeof window !== "undefined") {
         // A link to a sheet (#page=…&sheet=…) names where the workbook opens:
         // the full load's saved active sheet must not override it, so the
         // link is applied again over the loaded sheets (live audit S-111,
@@ -7430,7 +7501,9 @@ function SpreadsheetWindow({
         ? liveDraftArrival
         : preserveSessionView
           ? retainedActiveIndex >= 0 ? retainedActiveIndex : Math.max(0, Math.min(previousActiveIndex, loadedSheets.length - 1))
-          : rememberedSheetIndex >= 0
+          : keepSessionSheet
+            ? retainedActiveIndex
+            : rememberedSheetIndex >= 0
             ? rememberedSheetIndex
             : loadedActiveSheetIndex >= 0 ? loadedActiveSheetIndex : 0);
       // Another member's sort this page read brings (sheet-reload5): the
@@ -7449,6 +7522,7 @@ function SpreadsheetWindow({
         });
       }
       loadedViewPageRef.current = loadedPage.id;
+      if (source !== "local-preview") serverReadPageRef.current = loadedPage.id;
       if (source !== "remote") {
         setSelectedObjectId(null);
         setCommentOpen(false);
@@ -7509,7 +7583,7 @@ function SpreadsheetWindow({
       // merge does: sent back to A1, the cell being typed into was off the
       // screen with its editor, and every key after it went nowhere
       
-      if (source !== "remote" && !(preserveSessionView && tiledLineMoveLoadRef.current)) {
+      if (source !== "remote" && !keepSessionSheet && !(preserveSessionView && tiledLineMoveLoadRef.current)) {
         setGridScroll({ left: 0, top: 0 });
         setGridScrollReach(SPREADSHEET_NO_SCROLL_REACH);
         if (gridWrapRef.current) {
@@ -7519,7 +7593,7 @@ function SpreadsheetWindow({
       }
       setHydratedPageId(loadedPage.id);
     },
-    [resetCalculationSession, writeWorkbookStructureProtection, loadedViewPageRef, acceptNativeCopyControls, writeWorkbookDateSystem],
+    [resetCalculationSession, writeWorkbookStructureProtection, loadedViewPageRef, serverReadPageRef, acceptNativeCopyControls, writeWorkbookDateSystem],
   );
   const restoreSpreadsheetContent = useCallback(
     (content: Record<string, unknown>) => {
@@ -7881,6 +7955,9 @@ function SpreadsheetWindow({
   // (takeWholeWorkbook): what is typed meanwhile is entered and kept aside.
   dataDialogWriteAllowedRef.current = !autosave.readOnly && (!autosave.loading || reloadKeepsEditor);
   pageTakesEditsRef.current = !autosave.readOnly;
+  // The page took this window's edits once: an entry it refuses later was
+  
+  if (!autosave.readOnly && !autosave.loading) { pageTookEditsRef.current = true; refusedEntryKeptRef.current = null; }
   const reviewCommentActorId = reviewCommentActor.id.trim();
   const reviewCommentActorName = reviewCommentActor.name.trim();
   const commentMentions = useCommentMentions({
@@ -8207,7 +8284,10 @@ function SpreadsheetWindow({
       publish({ ready: false, pageCount: null });
       return;
     }
-    let frame = window.requestAnimationFrame(() => {
+    // Declared before the request: the id of the frame asked for inside the
+    // first is kept even where a frame runs within the request itself.
+    let frame = 0;
+    frame = window.requestAnimationFrame(() => {
       frame = window.requestAnimationFrame(() => {
         if (!rootRef.current?.isConnected) return;
         surfaceReadinessRef.current?.({ ready: true, pageCount: liveSheetsRef.current.length });
@@ -8219,7 +8299,8 @@ function SpreadsheetWindow({
   // Its grid loaded and drawn, whoever hosts it: the workbook takes input (lib/document-editable).
   useEffect(() => {
     if (!surfaceLoaded) return;
-    let frame = window.requestAnimationFrame(() => {
+    let frame = 0;
+    frame = window.requestAnimationFrame(() => {
       frame = window.requestAnimationFrame(() => {
         if (rootRef.current?.isConnected) noteDocumentEditable();
       });
@@ -16242,20 +16323,43 @@ function SpreadsheetWindow({
     if (row < r2) return move(row + 1, c1);
     if (table.totalsRow || sheetViewProjectionActiveRef.current ||
         liveSheetsRef.current !== sheets || !dataDialogWriteAllowedRef.current) return false;
+    // The row is inserted, as Excel's is: within the table's columns the cells
+    // under the table go down a row (the Insert Cells > Shift cells down
+    // transaction), in the same commit as the table's growth, so one Undo
+    // takes both back. Another table that would move in part refuses the row
+    // with Excel's message and the cell stays (BL-091, night258 bl091). A
+    // watched or locked cell in the way leaves the cells where they are.
+    const under = { r1: r2 + 1, c1, r2: Math.max(r2 + 1, sheet.rowCount - 1), c2 };
+    const shift =
+      rangeHasLockedCellRef.current(sheet, under) ||
+      JSON.stringify(remapCellShiftWatches(watches, { r1: r2 + 1, c1, r2: r2 + 1, c2 }, "down").items) !== JSON.stringify(watches)
+        ? ({ kind: "unshifted" } as const)
+        : tableTabRowShiftOutcome(sheet, liveSheetsRef.current, table.range, {
+            maxRows: MAX_SHEET_ROWS,
+            maxCols: MAX_SHEET_COLS,
+          });
+    if (shift.kind === "refused") {
+      showProtectNotice(t(shift.reasonKey));
+      return true;
+    }
+    const start: SheetModel = shift.kind === "shifted" ? shift.sheet : sheet;
     const base: SheetModel = {
-      ...sheet,
-      rowCount: Math.max(sheet.rowCount, Math.min(MAX_SHEET_ROWS, r2 + 2)),
+      ...start,
+      rowCount: Math.max(start.rowCount, Math.min(MAX_SHEET_ROWS, r2 + 2)),
     };
     const grown = planDataTableResize(
       base,
       table.id,
       { r1, c1, r2: r2 + 1, c2 },
       rangeHasLockedCellRef.current,
+      { route: "tab" },
     );
     if (!grown || grown === base) return false;
-    const committed = replaceActiveSheet(
-      inheritInsertedLineFormats(grown, "row", r2 + 1, 1, { from: c1, to: c2 }),
-    );
+    const next = inheritInsertedLineFormats(grown, "row", r2 + 1, 1, { from: c1, to: c2 });
+    const committed =
+      shift.kind === "shifted"
+        ? replaceActiveSheet(next, undefined, "coordinate", undefined, shift.followOthers)
+        : replaceActiveSheet(next);
     if (committed === sheets) return false;
     return move(r2 + 1, c1);
   };
@@ -22479,6 +22583,7 @@ function SpreadsheetWindow({
   });
   resilienceNoteDraftRef.current = saveResilience.noteDraft;
   resilienceKeepAsideRef.current = saveResilience.keepAside;
+  resilienceKeepsAsideRef.current = !guestMode && !embeddedWorkbook && !previewSurface && Boolean(pageId);
   resilienceReadOnlyEditKeptRef.current = saveResilience.onReadOnlyEditKept;
   const exportSnapshotBoundary = useMemo(() => ({ pageId, active: true, controller: null as AbortController | null }), [pageId]);
   useLayoutEffect(() => {
@@ -23630,11 +23735,52 @@ function SpreadsheetWindow({
         newCellsTakeLineFormats(sheet as unknown as Parameters<typeof newCellsTakeLineFormats>[0], nextSheet as unknown as Parameters<typeof newCellsTakeLineFormats>[1]);
       }
       if (!editorMountedRef.current) return liveSheetsRef.current;
+      // No button leaves a value of its own in part of a legacy array formula
+      // (Excel: "You can't change part of an array"): Fill, Replace All, Sort,
+      // the fill handle, Paste Special, Text to Columns and Flash Fill commit
+      // here, and the save writes no edit of a sheet in that state (xlsx-rounds
+      
+      if (calculationMutation === "content" && nextSheet.cells !== sheet.cells && arrayPartWrittenBetween(sheet.cells, nextSheet.cells)) {
+        showProtectNotice(t("spreadsheet.arrayPartBlocked"));
+        return liveSheetsRef.current;
+      }
       // A page that takes no edits (a viewer's, or a copy still waiting for
       // the server's authority) takes none from any command either: Paste and
       // the other ribbon writers changed its cells while typing was refused.
       if (!pageTakesEditsRef.current) {
-        showProtectNotice(readOnlyReasonText);
+        // What the member entered while the page still took edits (a cell
+        // left after access was withdrawn, a paste, a fill) is not dropped
+        // with the refusal: the cells whose words it changed go to a copy in
+        // Document Recovery, once, and the notice says so. The grid shows the
+        
+        // gone at the blur, with "Read-only" the only word about it).
+        let keptAside = false;
+        if (calculationMutation === "content" && nextSheet.cells !== sheet.cells && pageTookEditsRef.current && resilienceKeepsAsideRef.current) {
+          const before = sheet.cells as Readonly<Record<string, SpreadsheetCell | undefined>>;
+          const after = nextSheet.cells as Readonly<Record<string, SpreadsheetCell | undefined>>;
+          const keys = knownChange?.before === sheet.cells && knownChange.after === nextSheet.cells ? knownChange.keys : Object.keys(after);
+          const entered = new Map<string, SpreadsheetCell | undefined>();
+          const enteredWords: Array<[string, unknown]> = [];
+          for (const key of keys) {
+            const next = after[key] as (SpreadsheetCell & { formula?: unknown }) | undefined;
+            const was = before[key] as (SpreadsheetCell & { formula?: unknown }) | undefined;
+            if (!next || next === was) continue;
+            const words = next.formula ?? next.value;
+            if (words === undefined || words === null || words === "") continue;
+            if (words === (was?.formula ?? was?.value)) continue;
+            entered.set(key, next);
+            enteredWords.push([key, words]);
+          }
+          if (entered.size) {
+            keptAside = true;
+            const mark = JSON.stringify([sheet.id, enteredWords]);
+            if (refusedEntryKeptRef.current !== mark) {
+              refusedEntryKeptRef.current = mark;
+              keepRefusedEntryAsideRef.current(sheet.id, entered);
+            }
+          }
+        }
+        showProtectNotice(keptAside ? t("spreadsheet.saveResilience.permissionLost.body") : readOnlyReasonText);
         return liveSheetsRef.current;
       }
       // A workbook still being imported (lib/spreadsheet/progressive-import)
@@ -24370,6 +24516,16 @@ function SpreadsheetWindow({
       if (importHoldsWorkbookRef.current()) return sheets;
       try { assertDataQueryBindings(nextSheets); }
       catch { showProtectNotice(t("spreadsheet.uiCopy.thisChangeWouldDisconnectAQueryFromItsTable")); return sheets; }
+      // A workbook-wide write (Replace All over the workbook) that would leave
+      // a value in part of a legacy array formula: refused as the active
+      
+      if (!queryMutation && nextSheets.some((next) => {
+        const was = sheets.find((each) => each.id === next.id);
+        return was !== undefined && was !== next && arrayPartWrittenBetween(was.cells, next.cells);
+      })) {
+        showProtectNotice(t("spreadsheet.arrayPartBlocked"));
+        return sheets;
+      }
       recordWorksheetCalculationMutation(nextSheets, { kind: "topology" });
       pushUndoHistory({ sheets, activeSheetId: sheet.id, ...(queryMutation ? { queryExpected: nextSheets } : {}) },
         queryMutation ? undefined : { sheets: nextSheets });
@@ -26832,6 +26988,7 @@ function SpreadsheetWindow({
   };
   const setTypingAsideRef = useRef(setTypingAside);
   setTypingAsideRef.current = setTypingAside;
+  keepRefusedEntryAsideRef.current = (sheetId, cells) => { void setTypingAsideRef.current(sheetId, cells, "not-applied"); };
   // The window is read again as a whole page (the way back when it cannot be
   // read where it stands): what was typed and held aside meanwhile is kept for
   // this tab first, keyed as the lines stand at `revision`, and entered again

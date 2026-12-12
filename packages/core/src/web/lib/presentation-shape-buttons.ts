@@ -98,10 +98,13 @@ import type { OfficeShapeStyleRecipe } from "./office-shape-style-catalog";
 import {
   presentationShapeMatchesStyle,
   presentationShapeStylePatch,
+  presentationShapeStyleThemeRefs,
   presentationTextFrameMatchesStyle,
   presentationTextFrameWithStyle,
 } from "./presentation-shape-style-adapter";
 import { resolveShapeStyle } from "./presentation-shapes";
+import { presentationBlockInThemeColors } from "./presentation-theme-color-binding";
+import type { OfficeThemeGridColors } from "./office-theme-color-grid";
 import { canEditBlockContent, isLockedFor } from "./presentation-text-case";
 import type { PresentationTextBoxBlock } from "../components/console/editor/native-document/documentCommands";
 import { MAX_PRESENTATION_SLIDE_BLOCKS } from "./presentation/slide-block-budget";
@@ -896,6 +899,9 @@ export function blocksWithInsertedShape(
      * record is stored. A record wins, as in PowerPoint.
      */
     themeStyle?: PresentationThemeObjectStyles | null;
+    /** The deck's theme colours, which a shape in the theme's own style stays
+     * bound to: Accent 1, its outline Accent 1 at `shade 15000`. */
+    themeColors?: OfficeThemeGridColors;
     /**
      * Where the shape was drawn (Insert > Shapes with the crosshair), in slide
      * EMU; without it the shape takes its default size at the slide's centre
@@ -985,7 +991,18 @@ export function blocksWithInsertedShape(
     ...geometry,
     ...(options.frame?.flipV ? { flipV: true } : {}),
   };
-  return [...blocks, block];
+  const bound =
+    themeStyle && options.themeColors
+      ? presentationBlockInThemeColors(
+          block,
+          {
+            fill: { slot: "accent1" },
+            stroke: isLinear ? { slot: "accent1" } : { slot: "accent1", transforms: [["shade", 15_000]] },
+          },
+          options.themeColors,
+        )
+      : block;
+  return [...blocks, bound];
 }
 
 /** Keeps the click-action normalizer reachable for callers that configure a button. */
@@ -1002,26 +1019,36 @@ export function isShapeStyleTarget(block: PresentationBlock): boolean {
   );
 }
 
-/**
- * Shape Styles (the Quick Styles gallery): every target takes the recipe's
- * fill, outline, shadow and text colour; null when every target already
- * matches it.
- */
+
+
+
+
+
+
+
+
 export function blocksWithShapeStyleRecipe(
   blocks: PresentationBlock[],
   targets: readonly PresentationBlock[],
   recipe: OfficeShapeStyleRecipe,
+  colors?: OfficeThemeGridColors,
 ): PresentationBlock[] | null {
-  if (targets.every(block => block.type === "text"
+  const worn = targets.every(block => block.type === "text"
     ? presentationTextFrameMatchesStyle(block as PresentationTextBlock, recipe)
-    : presentationShapeMatchesStyle(block as ShapeBlock, recipe))) return null;
+    : presentationShapeMatchesStyle(block as ShapeBlock, recipe));
   const ids = new Set(targets.map(block => block.id));
-  return blocks.map(block => {
+  const refs = presentationShapeStyleThemeRefs(recipe);
+  let changed = false;
+  const next = blocks.map(block => {
     if (!ids.has(block.id)) return block;
-    if (block.type === "shape") return shapeBlockWithPatch(block, presentationShapeStylePatch(block, recipe));
-    if (block.type === "text") return presentationTextFrameWithStyle(block as PresentationTextBlock, recipe);
-    return block;
+    let styled = block;
+    if (!worn && block.type === "shape") styled = shapeBlockWithPatch(block, presentationShapeStylePatch(block, recipe));
+    if (!worn && block.type === "text") styled = presentationTextFrameWithStyle(block as PresentationTextBlock, recipe);
+    if (colors) styled = presentationBlockInThemeColors(styled, refs, colors);
+    if (styled !== block) changed = true;
+    return styled;
   });
+  return changed ? next : null;
 }
 
 

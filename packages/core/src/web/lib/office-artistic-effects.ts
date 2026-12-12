@@ -125,16 +125,28 @@ export function officeArtisticEffectDrawable(id: OfficeArtisticEffectId): boolea
   return id === "none" || Boolean(OFFICE_ARTISTIC_EFFECT_FILTERS[id]);
 }
 
+
+
+
+
+
+
+export function officeGraphicTakesNoArtisticEffect(picture: object): boolean {
+  return Reflect.get(picture, "officeGraphicKind") === "svg";
+}
+
 /**
  * The Artistic Effects gallery's pick on one picture, as every editor applies
  * it: the picture with the effect (`artisticEffect`, removed for None), or
  * null when the pick does nothing — the effect came rendered from the file,
- * MRAI cannot draw it, or the picture already has it.
+ * MRAI cannot draw it, the picture already has it, or it is an SVG graphic
+ * (`officeGraphicTakesNoArtisticEffect`).
  */
 export function withOfficeArtisticEffect<T extends object>(picture: T, id: OfficeArtisticEffectId): T | null {
   if (Reflect.get(picture, "artisticEffectRendered") === true || !officeArtisticEffectDrawable(id)) return null;
   const effect = normalizeOfficeArtisticEffect(id);
   if ((normalizeOfficeArtisticEffect(Reflect.get(picture, "artisticEffect")) ?? null) === effect) return null;
+  if (effect && officeGraphicTakesNoArtisticEffect(picture)) return null;
   const next = { ...picture };
   if (effect) Reflect.set(next, "artisticEffect", effect);
   else Reflect.deleteProperty(next, "artisticEffect");

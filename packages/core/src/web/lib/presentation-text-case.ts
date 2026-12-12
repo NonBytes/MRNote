@@ -40,6 +40,7 @@ import {
   type RunStyle,
   type TextRun,
 } from "./presentation-point-runs";
+import { runIsAtomic } from "./presentation-runs";
 import { officeSentenceCase } from "./office-text-case";
 import { isLayoutGraphicOnSlide } from "./presentation-master";
 
@@ -282,6 +283,14 @@ function transformCaseAcrossSlices(
   return result;
 }
 
+
+
+
+
+
+
+const OBJECT_REPLACEMENT = "\uFFFC";
+
 /**
  * Rewrite the CHARACTERS of the character range `[start, end)` of a runs array
  * by applying {@link transformCase}, splitting runs at the selection boundaries
@@ -323,7 +332,11 @@ export function applyCaseToRuns(
     if (runEnd <= from || runStart >= to) continue;
     const localFrom = Math.max(from, runStart) - runStart;
     const localTo = Math.min(to, runEnd) - runStart;
-    coveredSlices.push(run.text.slice(localFrom, localTo));
+    coveredSlices.push(
+      runIsAtomic(run)
+        ? OBJECT_REPLACEMENT.repeat(localTo - localFrom)
+        : run.text.slice(localFrom, localTo),
+    );
   }
   const transformedSlices = transformCaseAcrossSlices(coveredSlices, mode);
 
@@ -341,6 +354,11 @@ export function applyCaseToRuns(
     }
     const localFrom = Math.max(from, runStart) - runStart;
     const localTo = Math.min(to, runEnd) - runStart;
+    if (runIsAtomic(run)) {
+      transformedIndex += 1;
+      out.push(run);
+      continue;
+    }
     const before = run.text.slice(0, localFrom);
     const covered = run.text.slice(localFrom, localTo);
     const after = run.text.slice(localTo);

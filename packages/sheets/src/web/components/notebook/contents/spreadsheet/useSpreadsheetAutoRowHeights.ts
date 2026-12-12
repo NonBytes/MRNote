@@ -6,7 +6,7 @@
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
 import { stackPrimaryFamily } from "@mrnote/core/web/lib/office-fonts/hangul-em.ts";
-import type { ExcelFontRecordClass } from "@mrnote/core/web/lib/office-fonts/excel-windows-faces.ts";
+import { type ExcelFontRecordClass, xlsxFallbackFaceWrapRoomOff } from "@mrnote/core/web/lib/office-fonts/excel-windows-faces.ts";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { contentKey } from "@mrnote/core/web/lib/content-hash.ts";
 import { clampRowHeight, MAX_NATIVE_ROW_HEIGHT_PX, officeCombinedRowHeight, officeCombinedRowParts, officeFloorRowHeight, officeRowHeight, officeStandingRowHeight, officeRowMetricsKnown, officeStackedLinesHeight, stackedTextLetterSpacing, type OfficeRowFont } from "@mrnote/core/web/lib/spreadsheet/grid-sizing.ts";
@@ -15,7 +15,7 @@ import { layoutNativeText, measureNativeTextHeightBatch, measureNativeAutoRowHei
 import { clampNativeAutomaticRowHeight, nativeTextAdvances, resolveSpreadsheetTextStyle } from "@mrnote/core/web/lib/spreadsheet/native-typography.ts";
 import { useSpreadsheetTextEngineEpoch } from "./useSpreadsheetTextEngineEpoch";
 import { fontLoadReach } from "@mrnote/core/web/lib/spreadsheet/font-load-reach.ts";
-import { OFFICE_COMPLEX_WRAP_TEXT, officeDigitPx, officeHintedWrapLines, officeHintedWrapRoom, officeHintedWrapRunLines } from "@mrnote/core/web/lib/spreadsheet/office-hinted-wrap.ts";
+import { OFFICE_COMPLEX_WRAP_TEXT, officeDigitPx, officeHintedWrapKnowsFace, officeHintedWrapLines, officeHintedWrapRoom, officeHintedWrapRunLines, officeWrapTablesPending } from "@mrnote/core/web/lib/spreadsheet/office-hinted-wrap.ts";
 
 export interface AutoRowMeasurement {
   row: number;
@@ -469,10 +469,16 @@ function hintedRunLines(item: AutoRowMeasurement, parts: readonly NativeTextPart
  */
 function complexWrapWidth(item: AutoRowMeasurement): number | undefined {
   if (item.dpi !== 96 || item.singleLine || item.rotation || item.stacked || item.nativeParagraph) return undefined;
-  if (!OFFICE_COMPLEX_WRAP_TEXT.test(itemText(item))) return undefined;
   const family = leadFamily(item.style.fontFamily);
   const size = typeof item.style.fontSize === "number" ? item.style.fontSize : Number.NaN;
   if (!family || !(size > 0)) return undefined;
+  // A face the hinted table lacks (Source Sans Pro, Lora) wraps at its own
+  // widths in that room too (R566-X05: Excel 945 pages, the padded column
+  // 927; the API's reading 1416, xlsxFallbackFaceWrapRoom). Plain text only:
+  // rich runs keep the padded column, as the API's do.
+  const lacked = !xlsxFallbackFaceWrapRoomOff() && !(item.parts && item.parts.length > 1)
+    && !officeHintedWrapKnowsFace({ family, sizePt: size * 0.75, bold: boldWeight(item.style.fontWeight), italic: item.style.fontStyle === "italic" });
+  if (!lacked && !OFFICE_COMPLEX_WRAP_TEXT.test(itemText(item))) return undefined;
   const emPx = Math.max(1, Math.floor(size * 0.75 * 96 / 72 + 0.5));
   const digitPx = officeDigitPx({ family, sizePt: size * 0.75, bold: boldWeight(item.style.fontWeight), italic: item.style.fontStyle === "italic" });
   return Math.max(1, officeHintedWrapRoom(item.width, emPx, item.normalDigitPx, digitPx) * size / emPx);
@@ -803,7 +809,10 @@ export function useSpreadsheetAutoRowHeights(
           publishPartial();
           timer = setTimeout(chunk, 0);
         } else {
-          probe.removeAttribute("aria-busy");
+          // A wrap table still on its way (office-hinted-wrap: a face's own
+          // chunk) measures these rows again when it lands, at Excel's
+          // widths: busy until that run ends, or a print took these heights.
+          if (!officeWrapTablesPending()) probe.removeAttribute("aria-busy");
           setResult((previous) => {
             // Equal heights keep their identity: rows key their paint on it.
             const same = previous !== null && previous.scope === scope &&

@@ -12,6 +12,7 @@
  * contract shared by every client-side document print path.
  */
 import { layoutPending } from "@mrnote/core/web/components/console/editor/native-document/paged/layoutPending.ts";
+import { documentPicturesDrawnForPrint, holdsDocumentPictures } from "@mrnote/core/web/lib/document-picture-references.ts";
 import { officeTextOutlinesPending } from "@mrnote/core/web/lib/office-text-outline/office-text-outline-css.ts";
 
 export const PRINT_ASSET_TIMEOUT_MS = 10_000;
@@ -610,6 +611,29 @@ function waitForPrintDialogDelay(
   });
 }
 
+const PICTURES_LEFT_ATTRIBUTE = "data-mrai-print-pictures-left";
+
+/** How many pictures are still being drawn, over the print window while its pictures are drawn; 0 takes it away. */
+function showPicturesLeft(doc: Document, left: number): void {
+  let note = doc.querySelector<HTMLElement>(`[${PICTURES_LEFT_ATTRIBUTE}]`);
+  if (left <= 0) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = doc.createElement("div");
+    note.setAttribute(PICTURES_LEFT_ATTRIBUTE, "");
+    note.setAttribute("role", "status");
+    note.setAttribute(
+      "style",
+      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:8px 14px;border-radius:8px;background:#1f2937;color:#fff;font:500 13px/1.4 system-ui,sans-serif",
+    );
+    doc.body?.appendChild(note);
+  }
+  const lang = doc.documentElement.lang || (typeof navigator === "undefined" ? "" : navigator.language);
+  note.textContent = /^zh/i.test(lang) ? `正在绘制图片，还剩 ${left} 张……` : `Drawing pictures: ${left} left…`;
+}
+
 /**
  * Shared terminal step for all client-side PDF/print paths. Asset failure is
  * fail-closed: `window.print()` is never invoked and the popup explains why.
@@ -620,12 +644,27 @@ export async function printWindowWhenReady(
   options: PrintWindowReadinessOptions = {},
 ): Promise<PrintWindowResult> {
   const timeoutMs = options.timeoutMs ?? PRINT_ASSET_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
   try {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new RangeError(
         "Print readiness timeout must be a positive number.",
       );
+    }
+    // A Word page's pictures the server is still drawing (rendered after the
+    // import): waited for before the assets' own time starts, with how many
+    // are left on the print window, never printed as grey boxes.
+    if (holdsDocumentPictures(root)) {
+      const drawn = await documentPicturesDrawnForPrint(root, {
+        signal: options.signal,
+        onProgress: (left) => showPicturesLeft(printWindow.document, left),
+      });
+      showPicturesLeft(printWindow.document, 0);
+      if (drawn === "stalled") {
+        throw new PrintReadinessError("timeout", "The document's pictures were not drawn in time.", undefined, "assets");
+      }
+      if (drawn === "aborted" || options.signal?.aborted) throw abortedError();
+      deadline = Date.now() + timeoutMs;
     }
     await waitForPrintReadiness(printWindow.document, root, {
       timeoutMs,

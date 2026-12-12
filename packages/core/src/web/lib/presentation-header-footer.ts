@@ -45,6 +45,8 @@
  * of the PowerPoint-for-Web slide dialog.
  */
 
+import { MAX_PRESENTATION_SLIDES } from "./presentation/slide-limits";
+
 /**
  * Hard upper bound for the footer text (a generous single line). Mirrors the
  * document header/footer cap in intent but is tighter (a slide footer is a short
@@ -583,7 +585,7 @@ export function normalizeHeaderFooter(raw: unknown): DeckHeaderFooter | undefine
       record.slideOverrides as Record<string, unknown>,
     )
       .filter(([slideId]) => slideId.length > 0 && slideId.length <= 200)
-      .slice(0, 200)
+      .slice(0, MAX_PRESENTATION_SLIDES)
       .sort(([left], [right]) => left.localeCompare(right))) {
       if (!rawOverride || typeof rawOverride !== "object" || Array.isArray(rawOverride))
         continue;
@@ -724,7 +726,7 @@ type BandBlock = { placeholderType?: unknown; text?: unknown; runs?: unknown; pa
 type BandKind = "ftr" | "sldNum" | "dt";
 
 /** A footer band placeholder the slide holds as its own block (not one it inherits). */
-function slideOwnBandKind(block: unknown): BandKind | null {
+export function slideOwnBandKind(block: unknown): BandKind | null {
   if (!block || typeof block !== "object") return null;
   const value = block as BandBlock;
   const source = value.source && typeof value.source === "object" ? (value.source as Record<string, unknown>) : {};

@@ -52,6 +52,18 @@ function squigglyBackgroundImage(color: string): string {
   ].join(", ");
 }
 
+/** How strong the file draws a highlight (`/CA`, native_edit_primitives). */
+const FILE_HIGHLIGHT_ALPHA = 0.4;
+
+
+
+export function pdfHighlightShownColor(color: string, style: HighlightMarkupStyle = "highlight"): string {
+  if (style !== "highlight") return color;
+  const match = /^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/.exec(color);
+  return match && Number(match[4]) > FILE_HIGHLIGHT_ALPHA
+    ? `rgba(${match[1]}, ${match[2]}, ${match[3]}, ${FILE_HIGHLIGHT_ALPHA})` : color;
+}
+
 /**
  * CSS for one selection rect given its color and markup style. Underline,
  * strikethrough, and squiggly keep the background transparent (so the text

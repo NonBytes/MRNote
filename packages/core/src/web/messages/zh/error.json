@@ -1,5 +1,10 @@
 {
   "code.source_reading_interrupted": "服务器读取这个文件时内存或时间不够，不是你的文件有问题。请重新导入。",
+  "code.source_reading_needs_memory": "这个文件现在转换不了：转换它需要的内存超过服务器当前空闲的内存。请稍后再试，或把文件拆成几个小文件。",
+  "code.source_import_interrupted": "服务器读取这个文件时内存或时间不够，不是你的文件有问题。请重新导入。",
+  "code.storage_quota_unmetered": "服务器暂时无法保存文件，不是你的文件有问题。请稍后重试。",
+  "code.document_parts_unread": "这份文档后面的部分没能读出来，所以这里无法完整使用。原件已原样保存：可以在页面上的提示里下载原件。",
+  "code.document_import_in_progress": "这份文档还在导入中，请稍后再试。",
   "code.import_too_large_for_page": "此文件过大，无法在这里打开，请改用桌面应用打开。",
   "notFound.brand": "MR Note",
   "notFound.kicker": "404",

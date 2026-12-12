@@ -79,6 +79,8 @@ export interface PresentationOfficeThemeVariant {
    * variant's slides (Ion, Office's dark variants: `tx1` -> `lt1`).
    */
   readonly colorMap: PresentationOfficeColorMap;
+  /** The variant's own fonts: the theme's, but for seven variants of Gallery, Savon and Wood Type. */
+  readonly fonts: { readonly major: PresentationOfficeThemeFontCollection; readonly minor: PresentationOfficeThemeFontCollection };
 }
 
 /** The names a colour map resolves (ECMA-376 19.3.1.6 `p:clrMap`): each to one of the twelve slots. */
@@ -154,6 +156,8 @@ interface CatalogVariantSource {
   m?: string[];
   /** Position in `footerLayoutIds` -> `[dt, ftr, sldNum]` footer frame (`fg`) indices, -1 for none, for the layouts that differ from the base variant's. */
   o?: Record<string, number[]>;
+  /** The variant's fonts (as the theme's `fonts`) where they are not the theme's. */
+  f?: [string, string, string, string];
 }
 
 /**
@@ -337,6 +341,7 @@ function freezeVariant(
     layoutFrames: Object.freeze(layoutFrames),
     footerFrames: Object.freeze(footerFrames),
     colorMap,
+    fonts: freezeFonts(raw.f ?? theme.fonts),
     colors: Object.freeze(colors),
     background: `#${raw.k.slice(0, 6)}`,
     titleColor: `#${raw.k.slice(6, 12)}`,
@@ -351,6 +356,10 @@ function freezeCollection(
   const scripts: Record<string, string> = {};
   if (hans) scripts.Hans = hans;
   return Object.freeze({ latin, scripts: Object.freeze(scripts) });
+}
+
+function freezeFonts([major, minor, majorHans, minorHans]: CatalogThemeSource["fonts"]): PresentationOfficeThemeVariant["fonts"] {
+  return Object.freeze({ major: freezeCollection(major, majorHans), minor: freezeCollection(minor, minorHans) });
 }
 
 function freezeTheme(raw: CatalogThemeSource): PresentationOfficeTheme | null {
@@ -374,10 +383,7 @@ function freezeTheme(raw: CatalogThemeSource): PresentationOfficeTheme | null {
   return Object.freeze({
     id: raw.id,
     label: raw.label,
-    fonts: Object.freeze({
-      major: freezeCollection(raw.fonts[0], raw.fonts[2]),
-      minor: freezeCollection(raw.fonts[1], raw.fonts[3]),
-    }),
+    fonts: freezeFonts(raw.fonts),
     variants: Object.freeze(variants),
     placeholderFrames: Object.freeze(
       raw.frames.map(

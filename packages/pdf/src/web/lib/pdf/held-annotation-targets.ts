@@ -138,6 +138,17 @@ export function pdfHeldAnnotationTargetsOf(input: Readonly<{
   return Object.freeze({ names, refs, pages: new Set(input.pages ?? []), ids, key });
 }
 
+/** The PDF's copy of one saved object of MRAI's own (its row's id), for an
+ * object being deleted: hidden, and drawn by no layer in its stead. */
+export function pdfTakenOutAnnotationTargets(
+  content: Record<string, unknown> | null | undefined,
+  rowId: string,
+): PdfHeldAnnotationTargets | null {
+  const row = rowsOf(content).find((entry) => entry.id === rowId);
+  const named = row ? pdfHeldAnnotationTargets(null, { annotations: [row] }) : null;
+  return named ? pdfHeldAnnotationTargetsOf({ names: named.names, pages: named.pages }) : null;
+}
+
 /** Two sets of targets as one. A part Save has written (retired) goes with
  * one still held: only the held part stays hidden then. */
 export function mergePdfHeldAnnotationTargets(

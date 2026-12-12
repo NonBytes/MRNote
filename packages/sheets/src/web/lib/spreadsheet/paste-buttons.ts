@@ -47,6 +47,7 @@ import {
   planRulesForValidationPaste,
   ruleForCell,
   validationRuleAreas,
+  withUntouchedRulesAsStored,
   type ValidationRule,
 } from "@mrnote/core/web/lib/spreadsheet/data-validation.ts";
 import { styleWithOwnTextIdentity } from "@mrnote/core/web/lib/spreadsheet/entry-parse.ts";
@@ -64,6 +65,7 @@ import { tableCellRole, tableWithRowIdsMoved, type DataTable } from "@mrnote/cor
 import {
   laidAreaLinksAround,
   sheetWithLinksFilled,
+  sheetWithLaidAreaLinksKeptUnderPaste,
   sheetWithoutHyperlinkAreasAround,
   sheetWithoutLaidAreaLinksAround,
 } from "@mrnote/core/web/lib/spreadsheet/hyperlink-areas.ts";
@@ -1566,7 +1568,16 @@ export function pastedGridSheet<S extends PasteButtonSheet>(
     : nextSheet;
   if (recordedSheet !== nextSheet) Object.assign(nextSheet, recordedSheet);
   if (options.validationPlan) {
-    const rules = [...options.validationPlan.rules, ...unreadValidations];
+    // The plan worked on the rules in their tidied form; a rule it did not
+    // change, and a piece it cut from one, goes back as the sheet stored it
+    // (a list's items word for word, " Optional" as the file spells it): a
+    // Fill Down inside F9:F13 had stored every list of the sheet trimmed
+    
+    // globalThis.__sheetValidationPlanAsStoredOff: the tidied rules, as before.
+    const planned = (globalThis as { __sheetValidationPlanAsStoredOff?: boolean }).__sheetValidationPlanAsStoredOff === true
+      ? options.validationPlan.rules
+      : (withUntouchedRulesAsStored(sheet.validations, options.validationPlan.rules) as ValidationRule[]);
+    const rules = [...planned, ...unreadValidations];
     if (rules.length > 0) {
       nextSheet.validations = rules;
     } else {
@@ -1650,11 +1661,17 @@ export function pastedGridSheet<S extends PasteButtonSheet>(
   const pastedSheet = filledFrom
     ? sheetWithLinksFilled(sheet, nextSheet, { r1: baseRow, c1: baseCol, r2: maxR, c2: maxC }, filledSourceOf)
     : clipboardCells && options.fillContentAndFormats !== true
-      ? sheetWithoutLaidAreaLinksAround(
+      ? sheetWithLaidAreaLinksKeptUnderPaste(
           sheet,
-          sheetWithoutHyperlinkAreasAround(nextSheet, { r1: baseRow, c1: baseCol, r2: maxR, c2: maxC }),
+          sheetWithoutLaidAreaLinksAround(
+            sheet,
+            sheetWithoutHyperlinkAreasAround(nextSheet, { r1: baseRow, c1: baseCol, r2: maxR, c2: maxC }),
+            { r1: baseRow, c1: baseCol, r2: maxR, c2: maxC },
+            "own",
+          ),
           { r1: baseRow, c1: baseCol, r2: maxR, c2: maxC },
-          "own",
+          // A paste of copied cells alone: a move's and a fill's links are their own rules.
+          pasteInsideAreas ? laidRanksGone : null,
         )
       : nextSheet;
   return {

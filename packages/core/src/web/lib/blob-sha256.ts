@@ -115,6 +115,25 @@ async function wholeDigestHex(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+
+
+
+
+
+
+export async function bytesSha256Hex(bytes: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const own = new Uint8Array(bytes.byteLength);
+    own.set(bytes);
+    const digest = await subtle.digest("SHA-256", own);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  const hash = new IncrementalSha256();
+  hash.update(bytes);
+  return hash.hex();
+}
+
 /** Lowercase hex SHA-256 of `blob`, read in slices past 64 MiB. */
 export async function blobSha256Hex(
   blob: Blob,

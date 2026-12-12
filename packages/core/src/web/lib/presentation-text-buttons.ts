@@ -33,7 +33,8 @@ import {
 } from "../components/console/editor/native-document/documentCommands";
 import {
   effectiveAutofitMode,
-  nativeAutofitResizesShape,
+  nativeAutofitStated,
+  textBoxIsOfTheFile,
   type AutofitMode,
 } from "./presentation-autofit";
 import {
@@ -129,6 +130,7 @@ import {
   presentationBlockWithCanonicalTextPaint,
   presentationBlockWithRunTextPaints,
 } from "./presentation-run-text-paint";
+import { presentationBlockWithSpacingOnRuns } from "./presentation-run-spacing";
 import {
   applyFontBoxRunFormat,
   fontBoxFaceSkipsEastAsian,
@@ -183,6 +185,8 @@ export const FONT_RUN_CLEAR_PATCH = {
   // which Clear All Formatting empties (truth c64cleartx: fill, `a:ln`, glow
   // and shadow all gone; the body's Transform kept).
   textPaint: undefined,
+  // And its Character Spacing (`a:rPr@spc`).
+  letterSpacing: undefined,
 } as Readonly<Partial<RunStyle>>;
 
 // Only these fields are authenticated block-level inheritance in the current
@@ -472,12 +476,48 @@ export type LiveTextSelection = {
   end: number;
 } | null;
 
-/** Split a flat block's authenticated runs across its newline paragraphs. */
+/**
+ * Whether a flat block's newlines are all line breaks (`a:br`) of the one
+ * paragraph its file holds: each stands between the words the import read it
+ * between (`source.nativeLineBreaks`, readings row 1225). One that does not --
+ * an Enter, a break taken away -- and the newlines are rows, as they were.
+ */
+export function presentationFlatTextIsOneParagraph(block: Pick<PresentationTextBlock, "text" | "source">): boolean {
+  const breaks = (block.source as { nativeLineBreaks?: unknown } | undefined)?.nativeLineBreaks;
+  if (!Array.isArray(breaks) || breaks.length === 0 || typeof block.text !== "string") return false;
+  const lines = block.text.split("\n").map((line) => Array.from(line));
+  return (
+    lines.length === breaks.length + 1 &&
+    breaks.every(
+      (pair, index) =>
+        Array.isArray(pair) &&
+        pair[0] === lines[index].slice(-12).join("") &&
+        pair[1] === lines[index + 1].slice(0, 12).join(""),
+    )
+  );
+}
+
+
+
+
+
+
+
+
 export function paragraphsWithRunsFromTextBlock(
   block: PresentationTextBlock,
 ): SlideParagraphWithRuns[] {
   const existing = normalizeParagraphsWithRuns(block.paragraphs);
   if (existing) return existing;
+  if (presentationFlatTextIsOneParagraph(block) && block.text.length <= MAX_PARAGRAPH_TEXT_LENGTH) {
+    const runs = normalizeRuns(block.runs);
+    return [{
+      text: block.text,
+      level: 0,
+      bullet: "none",
+      ...(runs && textFromRuns(runs) === block.text ? { runs } : {}),
+    }];
+  }
   return withFlatRunsSplitAcrossParagraphs(
     paragraphsFromText(block.text),
     block.runs,
@@ -1263,16 +1303,19 @@ export function materializeBlockFontInheritance(
   return next;
 }
 
-/**
- * The box's own style with `patch` merged in; a false, empty or absent value
- * deletes its key, and an empty style is dropped. Null when nothing changes.
- */
+
+
+
+
+
+
+
 export function textBlockWithStyle(
   block: PresentationTextBlock,
   patch: Partial<PresentationTextStyle>,
 ): PresentationTextBlock | null {
   const nextStyle = { ...(block.style || {}), ...patch };
-  for (const [key, value] of Object.entries(nextStyle)) {
+  for (const [key, value] of Object.entries(patch)) {
     if (
       value === false ||
       value === undefined ||
@@ -1324,10 +1367,17 @@ function withoutRunTextShadows(block: PresentationTextBlock): void {
   }
 }
 
+/** An imported placeholder: its text body takes the layout's / master's. */
+function blockIsPlaceholder(block: PresentationTextBlock): boolean {
+  const type = (block as { placeholderType?: unknown }).placeholderType;
+  return typeof type === "string" && type.trim() !== "";
+}
+
 /**
  * AUTOFIT (PowerPoint "Shrink text on overflow"): the block-level `autofit`
  * is set ONLY to `shrink`; `none` deletes it, so a block that never opted in
- * stays byte-clean. Null when the mode is already in place.
+ * stays byte-clean -- except where an unstated mode is not "none" (a box of
+ * the file, whose own or inherited autofit stands), where `none` is stated. Null when the mode is already in place.
  */
 export function textBlockWithAutofit(
   block: PresentationTextBlock,
@@ -1343,8 +1393,19 @@ export function textBlockWithAutofit(
   else delete next.style;
   if (mode !== "none") {
     next.autofit = mode;
-  } else if (nativeAutofitResizesShape(block)) {
-    // Do not Autofit over an imported `a:spAutoFit` box is stated.
+  } else if (nativeAutofitStated(block) || blockIsPlaceholder(block) || textBoxIsOfTheFile(block)) {
+    // Do not Autofit over an imported `a:spAutoFit` box is stated. So is one
+    // over an imported `a:normAutofit`: left unsaid, the next edit that takes
+    // the file's measurement off the box (Bold, another font) made it read as
+    
+    // Do not Autofit on a placeholder: its empty `a:bodyPr` takes the
+    // layout's / master's autofit (a body placeholder's `a:normAutofit`
+    // usually), so an unstated mode is that inherited one, never "none".
+    
+    
+    // reopened box shrank again). And on any other box of the file, whose own
+    
+    
     next.autofit = "none";
   } else {
     delete next.autofit;
@@ -1655,13 +1716,63 @@ export function textBlockWithFormattingCleared(
   textBlock: PresentationTextBlock,
   selection: LiveTextSelection,
 ): PresentationTextBlock | null {
-  const cleared = formattingCleared(textBlock, selection);
+  const clearedWords = formattingCleared(textBlock, selection);
+  const cleared = clearedWords && withEquationFacesKept(textBlock, clearedWords);
   // A paint every character still wears is the box's again; one only some
   // keep stays on their runs (`presentationBlockWithCanonicalTextPaint`).
   const next = cleared && presentationBlockWithCanonicalTextPaint(cleared);
   // Clearing words already at the default (the size goes and comes back)
   // changes nothing: no save, no Undo step.
   return next && stableJson(next) === stableJson(textBlock) ? null : next;
+}
+
+/** What an equation's characters draw in whatever the text around them does. */
+const EQUATION_FACE_KEYS = ["fontFamily", "italic", "themeFontRole", "scriptFaces"] as const;
+
+
+
+
+
+
+
+
+
+function withEquationFacesKept(before: PresentationTextBlock, after: PresentationTextBlock): PresentationTextBlock {
+  const listsOf = (block: PresentationTextBlock): TextRun[][] => {
+    const rows = normalizeParagraphsWithRuns(block.paragraphs);
+    return rows?.some((row) => row.runs?.length) ? rows.map((row) => row.runs ?? []) : [block.runs ?? []];
+  };
+  const equations = listsOf(before).flat().filter((run) => run.math);
+  if (equations.length === 0 || equations.length !== listsOf(after).flat().filter((run) => run.math).length) return after;
+  let place = 0;
+  const kept = <T extends readonly TextRun[] | undefined>(runs: T): T =>
+    runs?.some((run) => run.math)
+      ? (runs.map((run) => {
+          if (!run.math) return run;
+          const own = (equations[place++]?.style ?? {}) as Record<string, unknown>;
+          const style: Record<string, unknown> = { ...(run.style ?? {}) };
+          const stated = EQUATION_FACE_KEYS.filter((key) => own[key] !== undefined);
+          for (const key of EQUATION_FACE_KEYS) delete style[key];
+          for (const key of stated) style[key] = own[key];
+          const ownInherited = Array.isArray(own.inheritedKeys) ? (own.inheritedKeys as string[]) : [];
+          const inherited = (Array.isArray(style.inheritedKeys) ? (style.inheritedKeys as string[]) : []).filter(
+            (key) => !(EQUATION_FACE_KEYS as readonly string[]).includes(key) || ownInherited.includes(key),
+          );
+          if (inherited.length > 0) style.inheritedKeys = inherited;
+          else delete style.inheritedKeys;
+          return { ...run, style } as TextRun;
+        }) as unknown as T)
+      : runs;
+  const paragraphs = normalizeParagraphsWithRuns(after.paragraphs);
+  if (paragraphs?.some((row) => row.runs?.length)) {
+    const next = { ...after, paragraphs: paragraphs.map((row) => ({ ...row, runs: kept(row.runs) })) } as PresentationTextBlock;
+    if (Array.isArray(after.runs)) {
+      place = 0;
+      next.runs = kept(after.runs);
+    }
+    return next;
+  }
+  return { ...after, runs: kept(after.runs) };
 }
 
 /** A value's JSON with its keys sorted, to compare two blocks' content. */
@@ -1686,7 +1797,20 @@ function formattingCleared(
   // truth c64cleartx C). Kept on the box, the paint was written back onto
   
   const unpainted = presentationBlockWithRunTextPaints(textBlock);
-  const materialized = materializeBlockFontInheritance(unpainted);
+  const text = presentationEditableText(textBlock);
+  const [from, to] = selectedTextRange(blockId, text, selection);
+  const wholeText = from === 0 && to >= text.length;
+  // So does the box's Character Spacing when part of the words is cleared:
+  // left on the box it still spaced the cleared word on the page, where the
+  
+  // own run defaults state is the rows', and stays below.
+  const rowsSpacingOf = (block: PresentationTextBlock): boolean => {
+    const spacing = (block.style as { letterSpacing?: unknown } | undefined)?.letterSpacing;
+    const rows = normalizeParagraphsWithRuns(block.paragraphs);
+    return spacing !== undefined && Boolean(rows?.length) && rows!.every((row) => row.runDefaults?.letterSpacing === spacing);
+  };
+  const spaced = wholeText || rowsSpacingOf(textBlock) ? unpainted : presentationBlockWithSpacingOnRuns(unpainted);
+  const materialized = materializeBlockFontInheritance(spaced);
   const cleared =
     formatTextBlockRunSelection(
       materialized,
@@ -1697,10 +1821,7 @@ function formattingCleared(
   // Text Shadow and Character Spacing are kept for the whole box, so clearing
   // all of its text clears them too (PPT-B071: the shadow and the pressed
   // button stayed; the spacing stayed the same way). A partial selection
-  // leaves the rest of the box's shadow and spacing alone.
-  const text = presentationEditableText(textBlock);
-  const [from, to] = selectedTextRange(blockId, text, selection);
-  const wholeText = from === 0 && to >= text.length;
+  // leaves the box's shadow, and the other words' spacing, alone.
   // A body read with its list levels (reading row 518): the cleared words are
   // handed back to their level -- they state nothing of their own, and draw
   
@@ -1721,12 +1842,7 @@ function formattingCleared(
   // Spacing every row's own run defaults state (`a:pPr/a:defRPr@spc`,
   // readings row 885) is the rows', not the words': it stays, as PowerPoint
   // keeps the paragraph's defRPr through Clear All Formatting.
-  const rows = normalizeParagraphsWithRuns(base.paragraphs);
-  const rowsSpacing =
-    _spacing !== undefined &&
-    Boolean(rows?.length) &&
-    rows!.every((row) => row.runDefaults?.letterSpacing === _spacing);
-  return { ...base, style: (rowsSpacing ? { ...rest, letterSpacing: _spacing } : rest) as PresentationTextBlock["style"] };
+  return { ...base, style: (rowsSpacingOf(base) ? { ...rest, letterSpacing: _spacing } : rest) as PresentationTextBlock["style"] };
 }
 
 /** The runs of `block` inside [from, to) handed back to their rows' list level (`runStyleHandedToLevel`). */

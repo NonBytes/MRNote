@@ -72,6 +72,7 @@ import { normalizeWordThemeFontToken } from "../../../../lib/word-theme-font-tok
 import { OFFICE_COMPLEX_SCALE_PREFIX, officeComplexScaleStack } from "../../../../lib/spreadsheet/office-complex-scales";
 import { normalizeEastAsianFontFamilies } from "../../../../lib/document-word-line-metrics";
 import { wordFontIsEastAsian, wordFontIsRecordedLatin } from "../native-document/wordFontMetrics";
+import { wordEastAsianFallbackFace } from "../native-document/wordEastAsianCoverage";
 
 /** Re-exported beside the other run-mark names the toolbar reads. */
 export { SYMBOL_CHAR_MARK };
@@ -2542,6 +2543,13 @@ export function fontFamilyWithCjkRenderFallback(value: unknown): string | null {
   return stack ? withHangulEmFaces(stack, ensureOfficeFontFaces) : stack;
 }
 
+function wordLackedGlyphTailOff(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as Window & { __docsWordLackedGlyphTailOff?: boolean }).__docsWordLackedGlyphTailOff === true
+  );
+}
+
 function cjkRenderFallbackStack(value: unknown): string | null {
   const family = normalizeFontFamily(value);
   if (!family) return null;
@@ -2597,13 +2605,28 @@ function cjkRenderFallbackStack(value: unknown): string | null {
       ? unquotedFontFamilyToken(tokens[terminalGenericIndex]).toLowerCase()
       : null;
   // With no generic to read the intent from, the authored CJK face names it.
-  const serif =
-    terminalGeneric === "serif" ||
-    (terminalGeneric === null &&
-      alreadyHasCjkFace &&
-      tokens.some((token) =>
-        CJK_SERIF_FACE_RE.test(unquotedFontFamilyToken(token)),
-      ));
+  // A Han character the authored East Asian face lacks is Word's pick behind
+  // that face, not the face's own kind: Word 16 draws 项 behind ＭＳ 明朝 in
+  // Microsoft YaHei (wordEastAsianCoverage), and the line already takes
+  // YaHei's box. The serif tail painted it in Songti SC / SimSun: python-docx's
+  // template (themeFontLang eastAsia="ja-JP": the theme's Jpan faces) under a
+  // Simplified Chinese heading set 教 in ＭＳ 明朝 between 经验 and 训 in
+  
+  // `window.__docsWordLackedGlyphTailOff = true` asks the older reading, for
+  // an A/B of one build.
+  const wordPick = wordLackedGlyphTailOff()
+    ? null
+    : authored
+        .map((token) => wordEastAsianFallbackFace(unquotedFontFamilyToken(token)))
+        .find((face) => face !== null) ?? null;
+  const serif = wordPick
+    ? CJK_SERIF_FACE_RE.test(wordPick)
+    : terminalGeneric === "serif" ||
+      (terminalGeneric === null &&
+        alreadyHasCjkFace &&
+        tokens.some((token) =>
+          CJK_SERIF_FACE_RE.test(unquotedFontFamilyToken(token)),
+        ));
   const fallbacks = alreadyHasCjkFace
     ? serif
       ? CJK_SERIF_NAMED_FACE_FALLBACKS

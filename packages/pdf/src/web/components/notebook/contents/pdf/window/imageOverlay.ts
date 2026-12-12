@@ -33,6 +33,51 @@ export async function fittedPdfImageBytes(
   return decoded ? new Uint8Array(await decoded.blob.arrayBuffer()) : null;
 }
 
+/** Kinds of picture Insert Picture takes: the page embeds PNG and JPEG as
+ * they are; any other the browser decodes is drawn into a PNG first. */
+export const PDF_INSERT_PICTURE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif";
+
+/**
+ * A picture chosen for Insert Picture as the page embeds it: PNG and JPEG
+ * (named by their type or, with none, by their name) as they are; a WebP,
+ * GIF (its first frame), BMP or AVIF drawn into a PNG -- the picker offered
+ * PNG and JPEG alone, and a picture of another kind reached the page only as
+ * an image stamp. Its size in pixels, for a frame of its own proportions
+ * (0 when unread). Null when the browser cannot decode it.
+ */
+export async function pdfInsertablePicture(file: File): Promise<Readonly<{
+  blob: Blob; type: "image/png" | "image/jpeg"; width: number; height: number;
+}> | null> {
+  const declared = file.type.trim().toLowerCase();
+  const named = /\.png$/i.test(file.name) ? "image/png" : /\.jpe?g$/i.test(file.name) ? "image/jpeg" : null;
+  const type = declared === "image/png" || declared === "image/jpeg" ? declared : declared ? null : named;
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    // A PNG or JPEG the browser will not measure here goes in as it is (the
+    // page's writer reads its own size from it); any other kind needs drawing.
+    return type ? { blob: file, type, width: 0, height: 0 } : null;
+  }
+  try {
+    const { width, height } = bitmap;
+    if (!(width > 0 && height > 0)) return null;
+    if (type) return { blob: file, type, width, height };
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(bitmap, 0, 0);
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    canvas.width = 0;
+    canvas.height = 0;
+    return png ? { blob: png, type: "image/png", width, height } : null;
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function isSupportedPdfImageOverlayFile(file: File): boolean {
   const type = file.type.trim().toLowerCase();
   if (PDF_IMAGE_OVERLAY_MIME_TYPES.has(type)) return true;

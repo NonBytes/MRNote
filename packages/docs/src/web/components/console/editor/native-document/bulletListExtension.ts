@@ -30,6 +30,7 @@ import {
 } from "@mrnote/core/web/components/console/editor/native-document/bulletListStyle.ts";
 import {
   bulletListDefinition,
+  normalizeListDefinition,
   type ListLevelAlignment,
 } from "@mrnote/core/web/components/console/editor/native-document/listLevelDefinition.ts";
 import { selectedHeadings, toggleListAroundHeadings } from "@mrnote/core/web/components/console/editor/native-document/listDefinitionMarkers.ts";
@@ -109,6 +110,23 @@ export const DocumentBulletList = BulletList.extend({
           return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 8
             ? { "data-list-level": String(value) }
             : {};
+        },
+      },
+      /**
+       * The Word numbering definition the list draws from (reading 572, the
+       * ordered list's nine levels): an imported bullet list whose levels
+       * the gallery would not draw as Word does -- a lettered level under
+       * the bullet, a glyph of its own. Its nested lists are that
+       * numbering's deeper levels (listDefinitionMarkers); null: the gallery
+       * ladder, as before.
+       */
+      listDefinition: {
+        default: null,
+        parseHTML: (element) =>
+          normalizeListDefinition(element.getAttribute("data-list-definition")),
+        renderHTML: (attributes) => {
+          const definition = normalizeListDefinition(attributes.listDefinition);
+          return definition ? { "data-list-definition": JSON.stringify(definition) } : {};
         },
       },
       bulletStyle: {

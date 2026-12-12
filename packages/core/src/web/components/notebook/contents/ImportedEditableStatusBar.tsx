@@ -33,7 +33,7 @@ import {
 import { spreadsheetImportLossLabel } from "../../../lib/spreadsheet/workbook-import-losses";
 import { presentationChartPreserveReasonKey } from "../../../lib/presentation-chart-v2";
 import { nativeEditLossIssues } from "./universal-document/NativeEditLossReportCard";
-import { importRepairLine, readImportRepairs } from "../../../lib/import-repairs";
+import { importRepairHeadlineIn, importRepairLine, readImportRepairs } from "../../../lib/import-repairs";
 
 /**
  * Where a declined change sits, for the editor to take the reader there (as
@@ -608,7 +608,8 @@ function importRepairsIssue(
   if (!repairs.length) return null;
   return {
     key: "import-repairs",
-    label: t("importStatus.workbookRepaired", { count: repairs.length }),
+    label: importRepairHeadlineIn(repairs, (key, values) => String(t(key as never, values as never))) ??
+      t("importStatus.workbookRepaired", { count: repairs.length }),
     description: [
       t("importStatus.workbookRepairedDetail"),
       ...repairs.map((repair) =>
@@ -1049,6 +1050,14 @@ function declinedControlLabel(
     return t(area ?? "importStatus.declinedControl.documentSetting");
   }
   const key = control.replace(/^(?:element|model):/, "");
+  // A sheet's validation rule over a range the file kept as it was (a list
+  // the file holds as written, past what a rule can say once changed):
+  // named as the Data Validation command the person used, in the words the
+  // menu already has in every language, not as "chart formatting".
+  if (key === "dataValidation") return t("spreadsheet.dataValidationMenu");
+  // A value the page holds in part of an array formula, which no file can
+  
+  if (key === "arrayPartCells") return t("spreadsheet.arrayPartBlocked");
   return t(
     `importStatus.declinedControl.${DECLINED_CONTROL_MESSAGES[key] ?? "formatting"}`,
   );
