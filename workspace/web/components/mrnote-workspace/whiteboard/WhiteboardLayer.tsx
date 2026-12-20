@@ -248,6 +248,8 @@ function keepsRatioAtCorners(element: BoardElement): boolean {
   return element.kind === "icon" || isIconBlock(element);
 }
 const SHAPE_SIZE: XYWH = [0, 0, 160, 110];
+/** A frame made by a click (16:9, a slide's shape: the frames are what the canvas's show walks). */
+const FRAME_SIZE: XYWH = [0, 0, 800, 450];
 const MIN_SIZE = 24;
 /** A card's title bar (objectGraph.css: 30 px and its border). */
 const CARD_HEAD = 31;
@@ -315,23 +317,30 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
   );
   /** What frames being moved carry: the frames wholly inside them, and the pages they hold (theirs and those frames'). */
   const carriedByFrames = useCallback(
-    (elements: readonly BoardElement[]): { frames: BoardElement[]; pages: Set<string> } => {
+    (elements: readonly BoardElement[]): { frames: BoardElement[]; pages: Set<string>; things: BoardElement[] } => {
       const frames = elements.filter((element) => element.kind === "frame");
       const pages = new Set<string>();
       const inner: BoardElement[] = [];
-      if (!frames.length) return { frames: inner, pages };
+      
+      // drawn round things holds them) -- a line follows the things it joins, a locked thing stays
+      const things: BoardElement[] = [];
+      if (!frames.length) return { frames: inner, pages, things };
       const taken = new Set(elements.map((element) => element.id));
       const inside = (outer: XYWH, box: XYWH) => box[0] >= outer[0] && box[1] >= outer[1] && box[0] + box[2] <= outer[0] + outer[2] && box[1] + box[3] <= outer[1] + outer[3];
       for (const id of store.order()) {
         const element = store.get(id);
-        if (!element || element.kind !== "frame" || taken.has(id)) continue;
-        if (frames.some((each) => inside(each.xywh, element.xywh))) inner.push(element);
+        if (!element || taken.has(id)) continue;
+        if (element.kind === "frame") {
+          if (frames.some((each) => inside(each.xywh, element.xywh))) inner.push(element);
+        } else if (element.kind !== "connector" && element.kind !== "group" && element.kind !== "card" && element.data.lock !== true) {
+          if (element.xywh[2] > 0 && element.xywh[3] > 0 && frames.some((each) => inside(each.xywh, element.xywh))) things.push(element);
+        }
       }
       for (const each of [...frames, ...inner]) {
         const members = Array.isArray(each.data.members) ? (each.data.members as { page_id?: unknown }[]) : [];
         for (const member of members) if (typeof member?.page_id === "string") pages.add(member.page_id);
       }
-      return { frames: inner, pages };
+      return { frames: inner, pages, things };
     },
     [store],
   );
@@ -761,8 +770,42 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
     },
     [store, topKey],
   );
+  /** A frame drawn out with the dock's Frame (or put by a click, round the point): under everything on the board, the
+   *  next in the show's order, named "Frame n"; what stands wholly in it goes with it from then on. */
+  const createFrame = useCallback(
+    (clientX: number, clientY: number, box?: XYWH) => {
+      if (!store.editable) return;
+      const at = toWorld(clientX, clientY);
+      const grow = box ? 1 : newItemScale(frame().scale);
+      const width = Math.round(FRAME_SIZE[2] * grow);
+      const height = Math.round(FRAME_SIZE[3] * grow);
+      const xywh: XYWH = box ? [box[0], box[1], Math.max(48, box[2]), Math.max(48, box[3])] : [Math.round(at.x - width / 2), Math.round(at.y - height / 2), width, height];
+      const order = store.order();
+      const frames = order.map((each) => store.get(each)).filter((element): element is BoardElement => element?.kind === "frame");
+      const lastOrder = frames.map((element) => String(element.data.order ?? "")).filter(Boolean).sort().pop() ?? null;
+      // under what is on the board, over the frames already there: the newest frame is the one pressed where two
+      // overlap (made under an older one, its name and corners lay beneath that one's body and could not be pressed;
+      
+      const lowest = order.length ? (store.get(order[0] as string)?.z ?? null) : null;
+      // (the board's order is by its own key comparison: the frame last in it is the top one)
+      const topAt = order.reduce((at, each, index) => (store.get(each)?.kind === "frame" ? index : at), -1);
+      const z = topAt >= 0 ? keyBetween(store.get(order[topAt] as string)?.z ?? null, store.get(order[topAt + 1] ?? "")?.z ?? null) : keyBetween(null, lowest);
+      const taken = new Set(frames.map((element) => String(element.data.title ?? "")));
+      let n = frames.length + 1;
+      while (taken.has(`${t("mrnoteWorkspace.canvasDock.frame")} ${n}`)) n += 1;
+      const id = newElementId();
+      store.perform([{ op: "put", id, kind: "frame", xywh, z, group_id: null, data: { title: `${t("mrnoteWorkspace.canvasDock.frame")} ${n}`, order: keyBetween(lastOrder, null) }, base_version: 0 }]);
+      setSelection(new Set([id]));
+      if (!boardToolState().locked) setTool("select");
+    },
+    [frame, setTool, store, t, toWorld],
+  );
   const create = useCallback(
     (clientX: number, clientY: number, box?: XYWH) => {
+      if (tool === "frame") {
+        createFrame(clientX, clientY, box);
+        return;
+      }
       if (tool === "smartart") {
         // the layout picked in the dock, with its sample text
         const smartArt = boardToolState().smartArt;
@@ -771,7 +814,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
       }
       createAt(tool === "sticky" ? "sticky" : tool === "text" ? "text" : "shape", clientX, clientY, shapeType, box ? { box } : {});
     },
-    [createAt, shapeType, tool],
+    [createAt, createFrame, shapeType, tool],
   );
   // dropped from the dock (CONTRACTS §16): made where it was let go
   useEffect(() => {
@@ -1418,7 +1461,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
   );
   /** The box being drawn out with the note, shape or text tool (screen px), with its size in the board's units. */
   const [placing, setPlacing] = useState<(PlacementBox & { label: string; scale: number }) | null>(null);
-  const armed = toolsOpen && editable && (tool === "sticky" || tool === "shape" || tool === "text" || tool === "smartart" || tool === "connector");
+  const armed = toolsOpen && editable && (tool === "sticky" || tool === "shape" || tool === "text" || tool === "smartart" || tool === "connector" || tool === "frame");
   useEffect(() => {
     if (!armed) return undefined;
     const viewport = document.querySelector<HTMLElement>("[data-testid='notebook-canvas-viewport']");
@@ -1434,7 +1477,10 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
       const pressed = target.closest<HTMLElement>("[data-board-id]");
       
       const unseen = tool === "text" && isPlainTextBox(store.get(pressed?.dataset.boardId ?? "")) && !boardWords(store.get(pressed?.dataset.boardId ?? "")).trim();
-      if (pressed && !unseen && (tool !== "connector" || target.closest(`.${styles.anchor}, .${styles.grow}, .${styles.resize}`))) return;
+      // (a frame's empty body is the canvas for a thing being made: a note, a shape, a text or a frame is put inside it,
+      
+      const onFrameBody = tool !== "connector" && pressed?.getAttribute("data-board-kind") === "frame" && target === pressed;
+      if (pressed && !unseen && !onFrameBody && (tool !== "connector" || target.closest(`.${styles.anchor}, .${styles.grow}, .${styles.resize}`))) return;
       if (event.button === 2) {
         setTool("select");
         return;
@@ -1458,7 +1504,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
     // the thing until the pointer is let go, and only then is it made; a press that never moved places the default size
     let start: PlacementPoint | null = null;
     let last: PointerEvent | null = null;
-    const size = tool === "sticky" ? STICKY_SIZE : tool === "text" ? TEXT_SIZE : tool === "smartart" ? SMARTART_SIZE : SHAPE_SIZE;
+    const size = tool === "sticky" ? STICKY_SIZE : tool === "text" ? TEXT_SIZE : tool === "smartart" ? SMARTART_SIZE : tool === "frame" ? FRAME_SIZE : SHAPE_SIZE;
     const drawn = (event: PointerEvent): PlacementBox | null =>
       start && isPlacementDrag(start, { x: event.clientX, y: event.clientY })
         ? placementBox(start, { x: event.clientX, y: event.clientY }, { proportional: event.shiftKey, fromCenter: event.altKey || event.ctrlKey, aspect: size[2] / size[3] })
@@ -1854,7 +1900,12 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
       const hit = target?.closest?.("[data-board-id], [data-whiteboard-toolbar]");
       // inside a frame's empty body a marquee starts too -- its body itself, not what stands on it: its title bar moves
       
-      if (hit && !(hit.getAttribute("data-board-kind") === "frame" && target === hit)) return;
+      // (and its edge is the frame's own too: a press on its border selects and moves it, as its name does -- a frame
+      
+      const onFrameBody = Boolean(hit) && hit?.getAttribute("data-board-kind") === "frame" && target === hit;
+      const box = onFrameBody ? hit?.getBoundingClientRect() : null;
+      const onFrameEdge = Boolean(box) && Math.min(event.clientX - box!.left, box!.right - event.clientX, event.clientY - box!.top, box!.bottom - event.clientY) <= 8;
+      if (hit && (!onFrameBody || onFrameEdge)) return;
       event.preventDefault();
       event.stopPropagation();
       const root = rootRef.current?.getBoundingClientRect();
@@ -1875,11 +1926,23 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
           height: Math.abs(move.clientY - startClient.y),
         });
       };
-      const onUp = () => {
+      const onUp = (up: PointerEvent) => {
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", onUp, true);
         endGesture();
         setMarquee(null);
+        
+        // joins or leaves the selection. A drag from its body is still the marquee, for what stands on it.
+        const frameId = onFrameBody ? hit?.getAttribute("data-board-id") : null;
+        if (frameId && Math.hypot(up.clientX - startClient.x, up.clientY - startClient.y) < 4) {
+          const next = new Set(adding ?? []);
+          for (const each of membersOf(topOf(frameId))) {
+            if (adding?.includes(frameId)) next.delete(each);
+            else next.add(each);
+          }
+          setSelection(next);
+          return;
+        }
         const taken = store.order().filter((id) => {
           const element = store.get(id);
           return element && !isWire(element) && element.kind !== "group" && element.data.layer !== "background" && !isPageCardElement(element) && marqueeTakes(element, area);
@@ -2002,7 +2065,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
       // a frame carries what it holds (as AFFiNE's and Miro's do): the frames inside it, and its pages' cards and
       
       const carried = carriedByFrames(moving.map((item) => item.element));
-      for (const element of carried.frames) moving.push({ id: element.id, element, node: boardNode(element.id) ?? document.createElement("div") });
+      for (const element of [...carried.frames, ...carried.things]) moving.push({ id: element.id, element, node: boardNode(element.id) ?? document.createElement("div") });
       const followCards = carried.pages.size
         ? [...carried.pages].flatMap((pageId) => {
             const cardId = pageMapRef.current?.elementOf(pageId);
@@ -3083,7 +3146,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
         const card = cardId ? store.get(cardId) : undefined;
         return card && !ids.includes(card.id) ? [card] : [];
       });
-      const all = [...elements, ...carried.frames.filter((frameElement) => !ids.includes(frameElement.id)), ...cards];
+      const all = [...elements, ...[...carried.frames, ...carried.things].filter((frameElement) => !ids.includes(frameElement.id)), ...cards];
       if (all.length) store.perform(all.map((element) => movedOp(store, element, dx, dy)));
     },
     [carriedByFrames, membersOf, selected, store],
@@ -3107,20 +3170,38 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
     [restackWindows, selectionTokens, store],
   );
   const restack = useCallback((to: "front" | "back") => stackSelection(to === "front" ? "bringToFront" : "sendToBack"), [stackSelection]);
+  // what the selection bar's colours are for: a note's paper, a shape's fill (the deck's shape through its block), a
+  // canvas text box's words, an icon's Graphics Fill, a frame's background, an ink's strokes, an equation's colour.
+  // A picture, a card, a line (its own bar colours it), a deck text box (its ribbon's Font Color) take none: with
+  
+  // deck shape or an ink beside a note in one selection stayed as it was)
+  const recolorData = useCallback((element: BoardElement | undefined, fill: string): Record<string, unknown> | null => {
+    if (!element) return null;
+    if (isIconBlock(element)) return { block: { ...(element.data.block as Record<string, unknown>), graphicFill: fill } };
+    if (element.kind === "frame") return element.data.folder_id ? null : { background: fill };
+    if (element.kind === "sticky" || element.kind === "shape") return { fill };
+    if (element.kind === "text") return { text_fill: fill };
+    if (element.kind === "ink") return inkRestyled(element, { color: fill });
+    if (element.kind === "equation") return { color: fill };
+    if (isShapeBlock(element) && !isConnectorBlock(element) && !isTextBlock(element)) return blockShapeData(element, { fill, style: null });
+    return null;
+  }, []);
   const recolor = useCallback(
     (fill: string) => {
-      const ids = selected().filter((id) => ["sticky", "shape", "text"].includes((store.get(id) as BoardElement).kind) || isIconBlock(store.get(id)));
-      // a text box's colour is its words' fill, over a WordArt style's (PowerPoint's Font Color / Text Fill); an icon's
-      // its Graphics Fill (CANVAS-PPT-PORT P3)
-      store.perform(
-        ids.map((id) => {
-          const element = store.get(id) as BoardElement;
-          if (isIconBlock(element)) return { op: "patch", id, set: { data: { block: { ...(element.data.block as Record<string, unknown>), graphicFill: fill } } } };
-          return { op: "patch", id, set: { data: element.kind === "text" ? { text_fill: fill } : { fill } } };
-        }),
-      );
+      const ops: BoardOp[] = [];
+      for (const id of selected()) {
+        const data = recolorData(store.get(id), fill);
+        if (data) ops.push({ op: "patch", id, set: { data } });
+      }
+      if (ops.length) store.perform(ops);
     },
-    [selected, store],
+    [recolorData, selected, store],
+  );
+  const takesColor = useMemo(
+    () => [...selection].some((id) => recolorData(store.get(id), "#000000") !== null),
+    // (read again whenever the board changes: `order` is new then)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selection, store, order, recolorData],
   );
   // one note, shape or text box selected and nothing being written: a character typed is its words (the dock's letter
   // keys leave it to the board's typing -- events.boardTakesTyping)
@@ -4370,6 +4451,7 @@ export default function WhiteboardLayer({ notebookId }: { notebookId: string }) 
                 setShapeType(type);
                 setTool("shape");
               }}
+              canColor={takesColor}
               onColor={recolor}
               onDelete={removeSelection}
               onUndo={() => store.undo()}
@@ -4673,6 +4755,9 @@ const BoardItem = memo(function BoardItem(props: BoardItemProps) {
         height: element.kind === "card" ? undefined : props.folder?.collapsed ? FOLDER_CARD_SIZE.height : h,
         ...(props.folder ? ({ "--folder-hue": props.folder.hue } as CSSProperties) : {}),
         ...(element.kind === "sticky" && fill ? { background: fill } : {}),
+        ...(element.kind === "frame" && !props.folder && typeof element.data.background === "string"
+          ? { background: `color-mix(in srgb, ${element.data.background} 28%, transparent)`, borderColor: `color-mix(in srgb, ${element.data.background} 62%, #59636e)` }
+          : {}),
         ...(incoming !== null ? ({ "--incoming-delay": `${incoming}ms` } as CSSProperties) : {}),
       }}
       onPointerDown={(event) => props.onPointerDown(event, id)}
@@ -4788,7 +4873,7 @@ const BoardItem = memo(function BoardItem(props: BoardItemProps) {
       {element.kind === "frame" && props.folder ? (
         <FolderFrameHead folder={props.folder} />
       ) : element.kind === "frame" ? (
-        <div className={styles.frameTitle}>{String(element.data.title ?? "")}</div>
+        <FrameTitle store={store} element={element} />
       ) : null}
       {
 }
@@ -4845,6 +4930,63 @@ const BoardItem = memo(function BoardItem(props: BoardItemProps) {
  * A folder frame's title bar: the folder's icon, its name, how many pages it holds and the fold / open button. Folded,
  * the same parts make the folder card (a click on it, or its button, opens the frame again).
  */
+/** A frame's name over its top left corner: a press moves the frame (the item's own), a double click writes the name
+ *  (Enter or a press away keeps it, Esc leaves it as it was). */
+function FrameTitle({ store, element }: { store: BoardStore; element: BoardElement }) {
+  const title = String(element.data.title ?? "");
+  const [writing, setWriting] = useState(false);
+  const leftRef = useRef(false);
+  if (!writing) {
+    return (
+      <div
+        className={styles.frameTitle}
+        data-testid="whiteboard-frame-title"
+        onDoubleClick={(event) => {
+          if (!store.editable || element.data.lock === true) return;
+          event.stopPropagation();
+          leftRef.current = false;
+          setWriting(true);
+        }}
+      >
+        {title}
+      </div>
+    );
+  }
+  const keep = (value: string) => {
+    const next = value.trim().slice(0, 120);
+    if (next && next !== title) store.perform([{ op: "patch", id: element.id, set: { data: { title: next } } }]);
+    setWriting(false);
+  };
+  return (
+    <input
+      className={`${styles.frameTitle} ${styles.frameTitleInput}`}
+      data-testid="whiteboard-frame-title-input"
+      defaultValue={title}
+      autoFocus
+      maxLength={120}
+      onFocus={(event) => event.currentTarget.select()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          leftRef.current = true;
+          keep(event.currentTarget.value);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          leftRef.current = true;
+          setWriting(false);
+        }
+      }}
+      onBlur={(event) => {
+        if (!leftRef.current) keep(event.currentTarget.value);
+      }}
+    />
+  );
+}
+
 function FolderFrameHead({ folder }: { folder: FolderFrameView }) {
   return (
     <div

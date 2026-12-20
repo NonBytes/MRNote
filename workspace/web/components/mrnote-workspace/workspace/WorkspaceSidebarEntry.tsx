@@ -50,6 +50,10 @@ export function useWorkspaceSidebarRevealClass(enabled: boolean): string | undef
 }
 export const WORKSPACE_SIDEBAR_OPEN_MS = 240;
 export const WORKSPACE_SIDEBAR_CLOSE_MS = 200;
+/** The reveal and the fold as the stylesheet draws them (WorkspaceSidebar.module.css, wsReveal / wsFold: keep the
+ * two in step): told to the canvas with the sidebar's reach, so what gives it room goes with its edge. */
+export const WORKSPACE_SIDEBAR_REVEAL_MOTION = { duration: WORKSPACE_SIDEBAR_OPEN_MS, easing: "cubic-bezier(0.2, 0, 0, 1)" } as const;
+export const WORKSPACE_SIDEBAR_FOLD_MOTION = { duration: WORKSPACE_SIDEBAR_CLOSE_MS, easing: "cubic-bezier(0.4, 0, 1, 1)" } as const;
 
 /** Kept mounted and warm while not shown (the rail's parts while open, the sidebar while narrowed):
  * no remount, no request, no fade on the way back; nothing in it is reachable while hidden. */

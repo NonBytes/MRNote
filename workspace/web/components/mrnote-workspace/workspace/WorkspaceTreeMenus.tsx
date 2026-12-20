@@ -29,6 +29,7 @@ import {
   PanelsTopLeft,
   Copy,
   ExternalLink,
+  Folder,
   FolderInput,
   Globe,
   Link2,
@@ -60,6 +61,8 @@ export interface PageMenuActions {
   readonly copyLink: () => void;
   readonly rename: () => void;
   readonly moveTo: () => void;
+  /** Into one of the notebook's folders (drawn at the head of "Private"): only when there is one. */
+  readonly moveToFolder?: () => void;
   readonly trash: () => void;
   readonly openInNewTab: () => void;
   readonly openInWindow: () => void;
@@ -121,6 +124,9 @@ export function PageMenu({
       : []),
     { id: "rename", label: t("mrnoteWorkspace.workspace.menu.rename"), icon: icon(Pencil), shortcut: "F2", onSelect: actions.rename, disabled: !actions.canEdit, testId: "workspace-page-menu-rename" },
     { id: "move", label: t("mrnoteWorkspace.workspace.menu.moveTo"), icon: icon(FolderInput), onSelect: actions.moveTo, disabled: !actions.canEdit, testId: "workspace-page-menu-move" },
+    ...(actions.moveToFolder
+      ? [{ id: "move-folder", label: t("sidebar.moveToFolder"), icon: icon(Folder), onSelect: actions.moveToFolder, disabled: !actions.canEdit, testId: "workspace-page-menu-move-folder" }]
+      : []),
     { id: "trash", label: t("mrnoteWorkspace.workspace.menu.trash"), icon: icon(Trash2), onSelect: actions.trash, disabled: !actions.canEdit, danger: true, testId: "workspace-page-menu-trash" },
     { id: "sep-2", separator: true },
     { id: "new-tab", label: t("mrnoteWorkspace.workspace.menu.newTab"), icon: icon(ExternalLink), onSelect: actions.openInNewTab, testId: "workspace-page-menu-new-tab" },

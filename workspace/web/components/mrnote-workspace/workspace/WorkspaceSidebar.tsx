@@ -504,6 +504,38 @@ export function WorkspaceSidebar<P extends WorkspaceSidebarPage>({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useKeepSnapshot(rootRef, notebookId, mode === "home" && !concealed && !guest);
   const { openWindow } = useWindowManagerActions();
+  // an agent's hand on the canvas and its face in the team's room (mrlab swarm, residents.ts) ask for its window.
+  // Heard here, in every view: the Agents section that used to hear it is only in the Chat view, so a press in the
+  
+  useEffect(() => {
+    if (guest) return undefined;
+    const asked = (event: Event) => {
+      const detail = (event as CustomEvent<{ agentId?: string; name?: string; conversationId?: string }>).detail;
+      const agentId = detail?.agentId;
+      if (!agentId) return;
+      
+      if (agentId === "assistant") openWindow({ type: "ai_panel", title: "AI", meta: { notebookId, ...(detail.conversationId ? { conversationId: detail.conversationId } : {}) } });
+      else openWindow({ type: "agent", title: detail.name ?? "", meta: { notebookId, agentId } });
+    };
+    window.addEventListener("mrnote:open-agent", asked);
+    return () => window.removeEventListener("mrnote:open-agent", asked);
+  }, [guest, notebookId, openWindow]);
+  // an agent's answer in the notebook's room leads to the pages its run made or changed (TeamInRoom): a page of this
+  // notebook opens here as the list's own row opens it, and the event is cancelled so the link is not followed
+  const openPageRef = useRef({ allPages, onOpenPage });
+  useEffect(() => { openPageRef.current = { allPages, onOpenPage }; }, [allPages, onOpenPage]);
+  useEffect(() => {
+    const asked = (event: Event) => {
+      const detail = (event as CustomEvent<{ notebookId?: string; pageId?: string }>).detail;
+      if (!detail?.pageId || detail.notebookId !== notebookId) return;
+      const found = openPageRef.current.allPages.find((page) => page.id === detail.pageId);
+      if (!found) return;
+      event.preventDefault();
+      openPageRef.current.onOpenPage(found);
+    };
+    window.addEventListener("mrnote:open-team-page", asked);
+    return () => window.removeEventListener("mrnote:open-team-page", asked);
+  }, [notebookId]);
   const openLibrary = (tab?: "recents") =>
     guest ? guest.askAccount("library") : openLibraryWindow(openWindow, notebookId, t("mrnoteWorkspace.library.title"), tab);
   const newChat = () => {

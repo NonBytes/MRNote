@@ -12,6 +12,7 @@
  * Copyright (C) 2026 MRNote. SPDX-License-Identifier: AGPL-3.0-only
  * Licensed under the GNU AGPL v3 with the additional terms in NOTICE.md.
  */
+import { NOTEBOOK_PAGE_MOVE } from "@/components/console/notebooks/NotebookFolders";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePublishingAvailable } from "@/lib/mrnote-workspace/workspace/publishing";
@@ -632,6 +633,12 @@ export function WorkspaceSections<P extends WorkspaceSidebarPage>(props: Workspa
               row?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
             },
             moveTo: () => setMoving(menuPage),
+            // "Move to…" places a page under another page; the folders drawn above the pages take it through their own
+            // menu (root and every folder, the classic sidebar's move-to-folder). Without it a page went into a folder
+            
+            moveToFolder: rootRef.current?.querySelector("[data-testid='notebook-folder']")
+              ? () => window.dispatchEvent(new CustomEvent(NOTEBOOK_PAGE_MOVE, { detail: { notebookId, pageId: menuPage.id, x: menu.at.x, y: menu.at.y } }))
+              : undefined,
             trash: () => trash(menuPage),
             openInNewTab: () => openPageInNewTab(notebookId, menuPage.id),
             openInWindow: () => onOpenPage(menuPage),

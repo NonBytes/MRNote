@@ -39,6 +39,8 @@ interface Props {
   onInsert(): void;
   onGroup(): void;
   onShapeType(type: BoardShapeType): void;
+  /** Whether anything selected takes a colour (unset: any selection does). */
+  canColor?: boolean;
   onColor(fill: string): void;
   onDelete(): void;
   onUndo(): void;
@@ -132,7 +134,7 @@ export function BoardToolbar(props: Props) {
                 style={{ background: color }}
                 aria-label={`${k("color")} ${color}`}
                 title={k("color")}
-                disabled={!props.hasSelection}
+                disabled={!props.hasSelection || props.canColor === false}
                 onClick={() => props.onColor(color)}
               />
             ))}

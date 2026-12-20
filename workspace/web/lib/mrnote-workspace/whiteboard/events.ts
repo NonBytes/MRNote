@@ -79,7 +79,7 @@ export function subscribePlacements(listener: () => void): () => void {
 
  
 /** "lasso": Lasso Select, a loop drawn round things selects them (the Draw tab's). */
-export type BoardTool = "select" | "sticky" | "shape" | "connector" | "pen" | "eraser" | "text" | "smartart" | "lasso";
+export type BoardTool = "select" | "sticky" | "shape" | "connector" | "pen" | "eraser" | "text" | "smartart" | "lasso" | "frame";
 /** How a new connector is drawn: elbowed (the default), straight or curved. */
 export type ConnectorRoute = "elbow" | "straight" | "curve";
 export const CONNECTOR_ROUTES: readonly ConnectorRoute[] = ["elbow", "straight", "curve"];
